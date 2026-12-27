@@ -147,7 +147,10 @@ fn plan_table(
                 continue;
             };
             if v == "******" {
-                plan.warnings.push(format!("{table}[{r}].{f}: скрытое значение из копии пропущено"));
+                plan.warnings.push(format!(
+                    "{}: скрытое значение в копии пропущено, не меняется",
+                    what_label(backup, table, r, f)
+                ));
                 continue;
             }
             let old = if is_new { None } else { Some(current.cell(table, r, f)) };
@@ -192,6 +195,276 @@ fn build_plan(backup: &XmlTables, current: &XmlTables) -> Result<Plan, String> {
     Ok(plan)
 }
 
+fn on_off(v: &str) -> Option<&'static str> {
+    match v {
+        "1" => Some("включено"),
+        "0" => Some("выключено"),
+        _ => None,
+    }
+}
+
+fn plain_value(table: &str, field: &str, v: &str) -> String {
+    if v.is_empty() {
+        return "пусто".to_string();
+    }
+    match field {
+        "Enable"
+        | "ESSIDHideEnable"
+        | "VapIsolationEnable"
+        | "RadioStatus"
+        | "AutoChannelEnabled"
+        | "11nMode"
+        | "11acMode"
+        | "EnableUPnPIGD"
+        | "DnsCMAPIEnabled"
+        | "AntiAttack"
+        | "Ipv6SpiEnable"
+        | "MacEnable"
+        | "ServerEnable"
+        | "EnableSmb"
+        | "FtpEnable"
+        | "LogEnable"
+        | "ServiceEnable"
+        | "NatPower" => {
+            if let Some(t) = on_off(v) {
+                return t.to_string();
+            }
+        }
+        "BeaconType" => match v {
+            "11i" => return "WPA2 (с паролем)".into(),
+            "11g" => return "WPA (с паролем)".into(),
+            "Basic" => return "без пароля".into(),
+            _ => {}
+        },
+        "WPAAuthMode" | "11iAuthMode" => match v {
+            "PSKAuthentication" => return "по паролю".into(),
+            "EAPAuthentication" => return "по логину и паролю".into(),
+            "None" => return "без проверки".into(),
+            _ => {}
+        },
+        "WPAEncryptType" | "11iEncryptType" => match v {
+            "AESEncryption" => return "AES".into(),
+            "TKIPEncryption" => return "TKIP".into(),
+            _ => {}
+        },
+        "WEPAuthMode" => match v {
+            "OpenSystem" => return "открытая".into(),
+            "SharedKey" => return "по общему ключу".into(),
+            _ => {}
+        },
+        "WEPLevel" => match v {
+            "WEP-64" => return "64 бита".into(),
+            "WEP-128" => return "128 бит".into(),
+            _ => {}
+        },
+        "Protocol" if table == "FWPM" => {
+            return match v {
+                "0" => "TCP и UDP".into(),
+                "1" => "UDP".into(),
+                "2" => "TCP".into(),
+                _ => v.to_string(),
+            }
+        }
+        "Level" if table == "FWLevel" => {
+            return match v {
+                "0" => "выключен".into(),
+                "1" => "низкий".into(),
+                "2" => "средний".into(),
+                "3" => "высокий".into(),
+                _ => v.to_string(),
+            }
+        }
+        _ => {}
+    }
+    v.to_string()
+}
+
+fn wifi_net_label(row: usize) -> String {
+    let band = if row < 4 { "2.4 ГГц" } else { "5 ГГц" };
+    let n = row % 4 + 1;
+    format!("Wi-Fi {band}, сеть {n}")
+}
+
+/// Простые слова: что за настройка меняется (без значения).
+fn what_label(backup: &XmlTables, table: &str, row: usize, field: &str) -> String {
+    match table {
+        "WLANCfg" => {
+            let what = match field {
+                "Enable" => "включена",
+                "ESSID" => "имя сети",
+                "ESSIDHideEnable" => "скрывать имя сети",
+                "VapIsolationEnable" => "запрет связи между устройствами сети",
+                "BeaconType" => "тип защиты",
+                "WPAAuthMode" => "проверка пароля (WPA)",
+                "WPAEncryptType" => "шифрование (WPA)",
+                "11iAuthMode" => "проверка пароля (WPA2)",
+                "11iEncryptType" => "шифрование (WPA2)",
+                "WEPAuthMode" => "режим WEP",
+                "WEPLevel" => "длина ключа WEP",
+                "WEPKeyIndex" => "номер ключа WEP",
+                "WPAGroupRekey" => "смена ключа, секунд",
+                other => other,
+            };
+            format!("{}, {}", wifi_net_label(row), what)
+        }
+        "WLANPSK" => {
+            let what = match field {
+                "PreSharedKey" => "ключ WPA",
+                "KeyPassphrase" => "пароль",
+                other => other,
+            };
+            format!("{}, {}", wifi_net_label(row), what)
+        }
+        "WLANBase" => {
+            let band = if row == 0 { "2.4 ГГц" } else { "5 ГГц" };
+            let what = match field {
+                "RadioStatus" => "включён",
+                "Channel" => "канал",
+                "AutoChannelEnabled" => "автовыбор канала",
+                "TxPower" => "мощность сигнала",
+                "11nMode" => "режим 802.11n",
+                "11acMode" => "режим 802.11ac",
+                "BandWidth" => "ширина канала",
+                "CountryCode" => "страна",
+                "BeaconInterval" => "интервал служебных сигналов, мс",
+                "DTIM" => "интервал DTIM",
+                other => other,
+            };
+            format!("Wi-Fi {band}, {what}")
+        }
+        "DHCPSHostCfg" => match field {
+            "ServerEnable" => "DHCP-сервер (раздача адресов)".into(),
+            "MinAddress" => "Пул адресов DHCP, первый адрес".into(),
+            "MaxAddress" => "Пул адресов DHCP, последний адрес".into(),
+            "LeaseTime" => "Время аренды адреса DHCP, секунд".into(),
+            "DomainName" => "Домен локальной сети".into(),
+            "DNSServers1" => "DNS-сервер для устройств сети 1".into(),
+            "DNSServers2" => "DNS-сервер для устройств сети 2".into(),
+            "DNSServers3" => "DNS-сервер для устройств сети 3".into(),
+            other => other.to_string(),
+        },
+        "FWPM" => {
+            let name = backup.cell("FWPM", row, "Name");
+            let rule = if name.trim().is_empty() {
+                format!("правило {}", row + 1)
+            } else {
+                format!("правило «{name}»")
+            };
+            let what = match field {
+                "Enable" => "включено",
+                "Name" => "название",
+                "Protocol" => "протокол",
+                "MinRemoteHost" => "адрес откуда, начало",
+                "MaxRemoteHost" => "адрес откуда, конец",
+                "MinExtPort" => "внешний порт, начало",
+                "MaxExtPort" => "внешний порт, конец",
+                "InternalHost" => "адрес устройства",
+                "MinIntPort" => "внутренний порт, начало",
+                "MaxIntPort" => "внутренний порт, конец",
+                "InternalMacHost" => "MAC-адрес устройства",
+                "MacEnable" => "привязка к MAC",
+                "Description" => "описание",
+                "LeaseDuration" => "срок действия, секунд",
+                "PortMappCreator" => "кто создал правило",
+                other => other,
+            };
+            format!("Проброс портов, {rule}, {what}")
+        }
+        "DHCPSBind" => {
+            let ip = backup.cell("DHCPSBind", row, "IPAddr");
+            let bind = if ip.trim().is_empty() {
+                format!("привязка №{}", row + 1)
+            } else {
+                format!("привязка №{} (IP {})", row + 1, ip.trim())
+            };
+            let what = match field {
+                "Enable" => "включена",
+                "IPAddr" => "IP-адрес",
+                "MACAddr" => "MAC-адрес",
+                other => other,
+            };
+            format!("Привязка IP к MAC, {bind}, {what}")
+        }
+        "FWDMZ" => match field {
+            "Enable" => "DMZ (все порты на одно устройство)".into(),
+            "InternalHost" => "DMZ, адрес устройства".into(),
+            "MacEnable" => "DMZ, привязка к MAC".into(),
+            "InternalMacHost" => "DMZ, MAC-адрес устройства".into(),
+            other => format!("DMZ, {other}"),
+        },
+        "UPnPCfg" => match field {
+            "EnableUPnPIGD" => "UPnP (автопроброс портов программами)".into(),
+            "ADPeriod" => "UPnP, интервал объявлений, секунд".into(),
+            "TTL" => "UPnP, время жизни записей".into(),
+            other => format!("UPnP, {other}"),
+        },
+        "DNSSettings" => match field {
+            "DnsCMAPIEnabled" => "DNS, удалённое управление".into(),
+            "DomainName" => "DNS, домен".into(),
+            other => {
+                if let Some(n) = other.strip_prefix("SerIPAddress") {
+                    format!("DNS, сервер {n}")
+                } else {
+                    format!("DNS, {other}")
+                }
+            }
+        },
+        "FWLevel" => match field {
+            "Level" => "Брандмауэр, уровень защиты".into(),
+            "AntiAttack" => "Брандмауэр, защита от сетевых атак".into(),
+            "Ipv6SpiEnable" => "Брандмауэр, проверка IPv6".into(),
+            "NatPower" => "Брандмауэр, NAT (общий внешний адрес)".into(),
+            other => format!("Брандмауэр, {other}"),
+        },
+        "DDNSClient" => match field {
+            "Enable" => "DDNS (доступ по имени из интернета), включено".into(),
+            "DomainName" => "DDNS, домен".into(),
+            "Username" => "DDNS, логин".into(),
+            "Password" => "DDNS, пароль".into(),
+            "Service" => "DDNS, сервис".into(),
+            other => format!("DDNS, {other}"),
+        },
+        "SNTP" => match field {
+            "Enable" => "Синхронизация времени (NTP), включено".into(),
+            "NtpServer1" => "Сервер времени 1".into(),
+            "NtpServer2" => "Сервер времени 2".into(),
+            "NtpServer3" => "Сервер времени 3".into(),
+            other => format!("Синхронизация времени, {other}"),
+        },
+        "SambaCfg" => match field {
+            "EnableSmb" => "Сетевая папка (Samba), включено".into(),
+            "NetbiosName" => "Samba, сетевое имя".into(),
+            "WorkGroup" => "Samba, рабочая группа".into(),
+            "UserName" => "Samba, логин".into(),
+            "PassWord" => "Samba, пароль".into(),
+            other => format!("Samba, {other}"),
+        },
+        "FTPServerCfg" => match field {
+            "FtpEnable" => "FTP-сервер (доступ к файлам), включено".into(),
+            other => format!("FTP-сервер, {other}"),
+        },
+        "Log" => match field {
+            "LogEnable" => "Журнал роутера, включено".into(),
+            "LogLevel" => "Журнал, уровень записи".into(),
+            "ServiceEnable" => "Отправка журнала на сервер, включено".into(),
+            "ServicePort" => "Журнал на сервер, порт".into(),
+            "ServiceIp" => "Журнал на сервер, адрес".into(),
+            other => format!("Журнал, {other}"),
+        },
+        _ => format!("{table}.{field}"),
+    }
+}
+
+/// Одна строка предпросмотра простыми словами: что меняется и как.
+fn describe_change(backup: &XmlTables, table: &str, row: usize, field: &str, old: Option<&str>, new: &str) -> String {
+    let what = what_label(backup, table, row, field);
+    let old_text = match old {
+        Some(v) => plain_value(table, field, v),
+        None => "сейчас нет".to_string(),
+    };
+    format!("{what}: {old_text} → {}", plain_value(table, field, new))
+}
+
 fn load_backup(path: &Path) -> Result<XmlTables, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Чтение {}: {e}", path.display()))?;
     let xml = if bytes.starts_with(&[4, 3, 2, 1]) {
@@ -202,11 +475,14 @@ fn load_backup(path: &Path) -> Result<XmlTables, String> {
         String::from_utf8(bytes).map_err(|e| format!("Файл копии не является XML: {e}"))?
     };
     if !xml.contains("<Tbl") || !xml.contains("<DB>") {
-        return Err("Файл не похож на копию роутера (нужен .xml или .bin из «Скачать конфиг в файл» либо копия из веб-интерфейса роутера).".into());
+        return Err("Файл не похож на копию роутера (нужен .bin с зашифрованной копией).".into());
     }
     let tables = parse_xml(&xml);
     if tables.is_empty() {
         return Err("В файле копии не найдено таблиц настроек.".into());
+    }
+    if tables.len() == 1 && tables.inner.contains_key("WebBackup") {
+        return Err("Это копия из веб-режима. Восстанавливай её на вкладке «Резервная копия».".into());
     }
     Ok(tables)
 }
@@ -254,13 +530,19 @@ pub fn preview(conn: &mut TelnetConn, path: &Path) -> Result<String, String> {
     if let Err(e) = crate::validate::check_writes(&cmds, "") {
         return Err(format!("Проверка копии: {e}. Восстановление не будет выполнено."));
     }
-    lines.push(format!(
-        "Проверка копии прошла. Изменится полей: {}, добавится строк: {}.",
-        plan.writes.len(),
-        plan.add_rows.iter().map(|(_, n)| *n).sum::<usize>()
-    ));
+    let added: usize = plan.add_rows.iter().map(|(_, n)| *n).sum();
+    let mut head = format!("Проверка копии прошла. Изменится настроек: {}.", plan.writes.len());
+    if added > 0 {
+        head.push_str(&format!(" Добавится новых записей: {added}."));
+    }
+    lines.push(head);
     for (table, n) in &plan.add_rows {
-        lines.push(format!("Добавление строк: {table} +{n}"));
+        let what = match table.as_str() {
+            "FWPM" => "правил проброса портов",
+            "DHCPSBind" => "привязок IP к MAC",
+            _ => "новых записей",
+        };
+        lines.push(format!("Добавится {what}: {n}."));
     }
     let mut current_section = "";
     for pw in &plan.writes {
@@ -271,14 +553,17 @@ pub fn preview(conn: &mut TelnetConn, path: &Path) -> Result<String, String> {
             }
             lines.push(format!("== {current_section} =="));
         }
-        let old = pw.old.clone().unwrap_or_else(|| "(нет)".to_string());
-        lines.push(format!(
-            "{}.{}[{}]: {} → {}",
-            pw.cmd.table, pw.cmd.field, pw.cmd.row, old, pw.cmd.value
+        lines.push(describe_change(
+            &backup,
+            &pw.cmd.table,
+            pw.cmd.row,
+            &pw.cmd.field,
+            pw.old.as_deref(),
+            &pw.cmd.value,
         ));
     }
     if !plan.warnings.is_empty() {
-        lines.push(format!(""));
+        lines.push(String::new());
         lines.push(format!("Замечания: {}", plan.warnings.join("; ")));
     }
     Ok(lines.join("\n"))

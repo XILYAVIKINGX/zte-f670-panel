@@ -4,10 +4,12 @@
 //   затем AES-128-ECB (ключ = 16 нулевых байт);
 //   внутри 60-байтный заголовок, затем zlib-чанки.
 
-use aes::cipher::{BlockDecrypt, KeyInit};
+use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
 use flate2::read::ZlibDecoder;
-use std::io::Read;
+use flate2::write::ZlibEncoder;
+use flate2::{Compression, Crc};
+use std::io::{Read, Write};
 
 use crate::telnet::TelnetConn;
 
@@ -156,6 +158,98 @@ pub fn decrypt_web_backup(raw: &[u8]) -> Result<String, String> {
         return Err(format!("Расшифровано {} байт из {}", out.len(), xml_len));
     }
     String::from_utf8(out).map_err(|e| format!("Копия не в UTF-8: {e}"))
+}
+
+/// Собрать резервную копию в родном формате роутера (как файл из веб-интерфейса).
+/// 16 байт: сигнатура 04 03 02 01, длина 4 и имя модели F670;
+/// затем 60-байтный заголовок блока (тип 2 = AES-128-ECB с нулевым ключом),
+/// 12-байтный заголовок данных и шифр. Внутри — контейнер ZTE (60-байтный
+/// заголовок и zlib-блоки XML), такой же, как в родной копии.
+pub fn encrypt_web_backup(xml: &str) -> Vec<u8> {
+    const CHUNK: usize = 65536;
+    let data = xml.as_bytes();
+    let mut chunks: Vec<(usize, Vec<u8>)> = Vec::new();
+    if data.is_empty() {
+        let z = zlib_best(&[]);
+        chunks.push((0, z));
+    } else {
+        for part in data.chunks(CHUNK) {
+            chunks.push((part.len(), zlib_best(part)));
+        }
+    }
+    let total: usize = chunks.iter().map(|(n, _)| *n).sum();
+    let mut crc = Crc::new();
+    for (_, z) in &chunks {
+        crc.update(z);
+    }
+    let mut cum = 60usize;
+    for (i, (_, z)) in chunks.iter().enumerate() {
+        if i + 1 < chunks.len() {
+            cum += 12 + z.len();
+        }
+    }
+    let mut inner: Vec<u8> = Vec::new();
+    inner.extend_from_slice(&0x0102_0304u32.to_be_bytes());
+    inner.extend_from_slice(&0u32.to_be_bytes());
+    inner.extend_from_slice(&(total as u32).to_be_bytes());
+    inner.extend_from_slice(&(cum as u32).to_be_bytes());
+    inner.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+    inner.extend_from_slice(&crc.sum().to_be_bytes());
+    let mut hcrc = Crc::new();
+    hcrc.update(&inner[..24]);
+    inner.extend_from_slice(&hcrc.sum().to_be_bytes());
+    for _ in 0..8 {
+        inner.extend_from_slice(&0u32.to_be_bytes());
+    }
+    let mut pos = 60usize;
+    for (i, (n, z)) in chunks.iter().enumerate() {
+        inner.extend_from_slice(&(*n as u32).to_be_bytes());
+        inner.extend_from_slice(&(z.len() as u32).to_be_bytes());
+        if i + 1 < chunks.len() {
+            pos += 12 + z.len();
+            inner.extend_from_slice(&(pos as u32).to_be_bytes());
+        } else {
+            inner.extend_from_slice(&0u32.to_be_bytes());
+        }
+        inner.extend_from_slice(z);
+    }
+    while inner.len() % 16 != 0 {
+        inner.push(0);
+    }
+    let key = Aes128::new(&[0u8; 16].into());
+    let mut cipher: Vec<u8> = Vec::with_capacity(inner.len());
+    let mut block = [0u8; 16];
+    for chunk in inner.chunks_exact(16) {
+        block.copy_from_slice(chunk);
+        key.encrypt_block((&mut block).into());
+        cipher.extend_from_slice(&block);
+    }
+    let enc_len = cipher.len() as u32;
+    let mut out: Vec<u8> = Vec::with_capacity(88 + cipher.len());
+    out.extend_from_slice(&0x0403_0201u32.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&4u32.to_be_bytes());
+    out.extend_from_slice(b"F670");
+    out.extend_from_slice(&0x0102_0304u32.to_be_bytes());
+    out.extend_from_slice(&2u32.to_be_bytes());
+    out.extend_from_slice(&enc_len.to_be_bytes());
+    out.extend_from_slice(&(enc_len + 72).to_be_bytes());
+    out.extend_from_slice(&(CHUNK as u32).to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    for _ in 0..9 {
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+    out.extend_from_slice(&enc_len.to_be_bytes());
+    out.extend_from_slice(&enc_len.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&cipher);
+    out
+}
+
+fn zlib_best(data: &[u8]) -> Vec<u8> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+    let _ = enc.write_all(data);
+    enc.finish().unwrap_or_default()
 }
 
 /// Скачать и расшифровать конфиг с роутера.

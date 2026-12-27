@@ -49,6 +49,9 @@ pub struct WifiNet {
 #[derive(Clone, Default)]
 pub struct WebData {
     pub info: Vec<(String, String)>,
+    pub pon_sn: String,
+    pub serial: String,
+    pub mac: String,
     pub wan: Vec<Vec<(String, String)>>,
     pub lan: Vec<Vec<(String, String)>>,
     pub clients: Vec<WifiClient>,
@@ -310,9 +313,26 @@ pub fn load_web_data(cl: &mut WebClient) -> Result<WebData, String> {
     let mut d = WebData::default();
     if let Ok(h) = cl.page("status_dev_info_t.gch") {
         d.info = parse_info_pairs(&h);
+        d.serial = d.info.iter().find(|(k, _)| k == "Серийный номер").map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+        d.pon_sn = crate::setup::extract_pon_sn(&h).unwrap_or_default();
+        if !d.pon_sn.is_empty() {
+            if let Some(row) = d.info.iter_mut().find(|(k, _)| k == "PON Серийный номер") {
+                row.1 = d.pon_sn.clone();
+            } else {
+                d.info.push(("PON Серийный номер".to_string(), d.pon_sn.clone()));
+            }
+        }
     }
     if let Ok(h) = cl.page("IPv46_status_wan2_if_t.gch") {
         d.wan = split_blocks(parse_info_pairs(&h), "Тип");
+        for b in &d.wan {
+            if let Some((_, v)) = b.iter().find(|(k, _)| k.eq_ignore_ascii_case("WAN MAC")) {
+                if !v.trim().is_empty() {
+                    d.mac = v.trim().to_string();
+                    break;
+                }
+            }
+        }
     }
     if let Ok(h) = cl.page("pon_status_lan_info_t.gch") {
         d.lan = split_blocks(parse_info_pairs(&h), "Ethernet-порт");
@@ -757,7 +777,7 @@ pub fn bind_delete(cl: &mut WebClient, index: usize) -> Result<String, String> {
 
 /// Разрешить доступ к telnet из локальной сети через «Безопасность → Контроль доступа».
 /// Меняет только правило LAN: режим «Разрешить» (FilterTarget=1), включение и услугу TELNET.
-fn first_select_option(html: &str, select_id: &str) -> Option<(String, String)> {
+pub fn first_select_option(html: &str, select_id: &str) -> Option<(String, String)> {
     let low = html.to_lowercase();
     let pat = format!("id=\"{}\"", select_id.to_lowercase());
     let mut pos = 0usize;

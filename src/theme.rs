@@ -417,6 +417,24 @@ pub fn dot(ui: &mut Ui, color: Color32, diameter: f32) -> Response {
     resp
 }
 
+// Плашка-статус, на которую можно нажать (например, для меню по правой кнопке).
+pub fn chip_click(ui: &mut Ui, color: Color32, text: &str) -> Response {
+    egui::Frame::none()
+        .fill(Color32::from_rgb(20, 27, 44))
+        .stroke(Stroke::new(1.0, BORDER))
+        .rounding(18.0)
+        .inner_margin(Margin::symmetric(12.0, 5.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                dot(ui, color, 8.0);
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(TEXT)).sense(egui::Sense::click()))
+            })
+            .inner
+        })
+        .inner
+}
+
 // Плашка-статус.
 pub fn chip(ui: &mut Ui, color: Color32, text: &str) {
     egui::Frame::none()

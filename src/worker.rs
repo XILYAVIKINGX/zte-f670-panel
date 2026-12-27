@@ -34,6 +34,7 @@ pub enum Job {
     Disconnect,
     WebTest,
     WebBackup { dir: String },
+    WebRestorePreview { path: String },
     WebRestore { path: String },
     WebLoad,
     WebPortSave { index: Option<usize>, rule: crate::webtables::PortRule },
@@ -69,6 +70,16 @@ pub enum Answer {
     RestorePreview(String),
     Refreshed(Box<RefreshData>),
     Text(String),
+    /// Промежуточная строка хода работы (веб-режим).
+    WebProgress(String),
+    /// Предпросмотр восстановления веб-копии: какие настройки отличаются от текущих.
+    WebRestorePreview(String),
+    /// Итог восстановления настроек через веб: удалось ли и текст отчёта.
+    WebRestoreResult { ok: bool, text: String },
+    /// Резервная копия через веб сохранена: строка для журнала.
+    WebBackupSaved(String),
+    /// Ошибка сохранения резервной копии через веб.
+    WebBackupErr(String),
     Web(Box<crate::webtables::WebData>, String),
     Notice(String),
     SetupHost(Result<String, String>),
@@ -108,7 +119,7 @@ impl Worker {
 
     while let Ok(job) = rx.recv() {
         if is_web_job(&job) {
-            let res = run_web_job(&settings, job);
+            let res = run_web_job(&settings, job, &tx);
             let _ = tx.send(res);
             continue;
         }
@@ -199,6 +210,7 @@ impl Worker {
                 Job::Disconnect => Ok(Answer::Ok("Сессия закрыта".into())),
                 Job::WebTest
                 | Job::WebBackup { .. }
+                | Job::WebRestorePreview { .. }
                 | Job::WebRestore { .. }
                 | Job::WebLoad
                 | Job::WebPortSave { .. }
@@ -234,6 +246,7 @@ fn is_web_job(job: &Job) -> bool {
         job,
         Job::WebTest
             | Job::WebBackup { .. }
+            | Job::WebRestorePreview { .. }
             | Job::WebRestore { .. }
             | Job::WebLoad
             | Job::WebPortSave { .. }
@@ -258,7 +271,15 @@ fn is_web_job(job: &Job) -> bool {
     )
 }
 
-fn run_web_job(settings: &ConnSettings, job: Job) -> Result<Answer, String> {
+fn web_progress(tx: &Sender<Result<Answer, String>>, msg: &str) {
+    let _ = tx.send(Ok(Answer::WebProgress(msg.to_string())));
+}
+
+fn run_web_job(
+    settings: &ConnSettings,
+    job: Job,
+    tx: &Sender<Result<Answer, String>>,
+) -> Result<Answer, String> {
     use crate::web::{WebClient, WebSettings};
     use crate::webbackup;
     let ws = WebSettings {
@@ -276,34 +297,51 @@ fn run_web_job(settings: &ConnSettings, job: Job) -> Result<Answer, String> {
             Ok(Answer::Text("Веб-вход выполнен. Доступ к настройкам через веб открыт.".into()))
         }
         Job::WebBackup { dir } => {
+            let saved = (|| -> Result<String, String> {
+                cl.login()?;
+                let lines = webbackup::backup_lines(&mut cl)?;
+                let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+                let base = std::path::Path::new(&dir);
+                std::fs::create_dir_all(base).map_err(|e| format!("Папка {dir}: {e}"))?;
+                let path = base.join(format!("ZTE_F670_backup_{}.bin", stamp));
+                webbackup::save_backup_file(&lines, &path)?;
+                Ok(format!("Резервная копия сохранена: {}", path.display()))
+            })();
+            match saved {
+                Ok(msg) => Ok(Answer::WebBackupSaved(msg)),
+                Err(e) => Ok(Answer::WebBackupErr(e)),
+            }
+        }
+        Job::WebRestorePreview { path } => {
             cl.login()?;
-            let lines = webbackup::backup_lines(&mut cl)?;
-            let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
-            let base = std::path::Path::new(&dir);
-            std::fs::create_dir_all(base).map_err(|e| format!("Папка {dir}: {e}"))?;
-            let path = base.join(format!("ZTE_F670_backup_{}.txt", stamp));
-            webbackup::save_backup_file(&lines, &path)?;
-            Ok(Answer::Text(format!("Резервная копия сохранена: {}", path.display())))
+            let lines = webbackup::load_backup_file(std::path::Path::new(&path))?;
+            webbackup::validate_backup(&lines)?;
+            let current = webbackup::backup_lines(&mut cl)?;
+            Ok(Answer::WebRestorePreview(webbackup::preview_from_backup(&lines, &current)))
         }
         Job::WebRestore { path } => {
             cl.login()?;
             let lines = webbackup::load_backup_file(std::path::Path::new(&path))?;
+            web_progress(tx, "Проверяю файл копии…");
             webbackup::validate_backup(&lines)?;
+            web_progress(tx, "Читаю текущие настройки роутера…");
             let snapshot = webbackup::backup_lines(&mut cl)?;
-            let (log, ok) = webbackup::restore_from_backup(&mut cl, &lines);
+            web_progress(tx, "Применяю настройки из копии…");
+            let (log, ok) = webbackup::restore_from_backup(&mut cl, &lines, &mut |line| web_progress(tx, line));
             if ok {
-                return Ok(Answer::Text(log.join("\n")));
+                return Ok(Answer::WebRestoreResult { ok: true, text: log.join("\n") });
             }
-            let (rb_log, rb_ok) = webbackup::restore_from_backup(&mut cl, &snapshot);
+            web_progress(tx, "Возвращаю прежние настройки…");
+            let (rb_log, rb_ok) = webbackup::restore_from_backup(&mut cl, &snapshot, &mut |line| web_progress(tx, line));
             let mut all = log;
             all.push(String::new());
             if rb_ok {
-                all.push("Восстановление остановлено из-за ошибки. Настройки возвращены к состоянию до восстановления.".into());
+                all.push("Восстановление остановлено из-за ошибки. Прежние настройки возвращены.".into());
             } else {
                 all.push("Восстановление остановлено из-за ошибки. Не удалось полностью вернуть прежние настройки:".into());
             }
             all.extend(rb_log);
-            Err(all.join("\n"))
+            Ok(Answer::WebRestoreResult { ok: false, text: all.join("\n") })
         }
         Job::WebLoad => {
             cl.login()?;
@@ -475,19 +513,10 @@ fn backup(c: &mut TelnetConn, dir: &str) -> Result<Answer, String> {
     let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
     let base = std::path::Path::new(dir);
     std::fs::create_dir_all(base).map_err(|e| format!("Папка {dir}: {e}"))?;
-    let path = base.join(format!("ZTE_F670_config_{stamp}.xml"));
-    std::fs::write(&path, xml.as_bytes()).map_err(|e| format!("Запись файла: {e}"))?;
-    // И бинарную копию в исходном виде.
-    let ls = c.cmd(&format!("ls -l {}", cfgfile::CFG_PATH))?;
-    if let Some(size) = ls
-        .split_whitespace()
-        .find_map(|w| w.parse::<usize>().ok().filter(|&n| n > 1000 && n < 1_000_000))
-    {
-        if let Ok(raw) = c.download_hex(cfgfile::CFG_PATH, size, 22000) {
-            let bin_path = base.join(format!("ZTE_F670_config_{stamp}.bin"));
-            let _ = std::fs::write(&bin_path, raw);
-        }
-    }
+    // Копия в родном формате роутера: .bin, зашифрованный как файл из веб-интерфейса.
+    let bin = cfgfile::encrypt_web_backup(&xml);
+    let path = base.join(format!("ZTE_F670_config_{stamp}.bin"));
+    std::fs::write(&path, &bin).map_err(|e| format!("Запись файла: {e}"))?;
     Ok(Answer::Ok(format!("Сохранено: {}", path.to_string_lossy())))
 }
 

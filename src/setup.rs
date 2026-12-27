@@ -134,7 +134,7 @@ pub fn enable_telnet(host: &str, web_user: &str, web_pass: &str) -> Result<Strin
 }
 
 /// PON SN со страницы «Информация об устройстве» (он же пароль telnet на роутерах МГТС).
-fn extract_pon_sn(html: &str) -> Option<String> {
+pub fn extract_pon_sn(html: &str) -> Option<String> {
     let mut pos = 0usize;
     while let Some(p) = html[pos..].find("var sn = ") {
         let rest = &html[pos + p + 9..];

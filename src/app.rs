@@ -55,7 +55,7 @@ impl Page {
     const NAV_GROUPS: [(&'static str, &'static [Page]); 3] = [
         (
             "ПОДКЛЮЧЕНИЕ",
-            &[Page::Setup, Page::Router, Page::Web, Page::Backup],
+            &[Page::Setup, Page::Router, Page::Backup],
         ),
         (
             "РОУТЕР",
@@ -195,6 +195,7 @@ pub struct App {
     restore_file: String,
     restore_report: String,
     restore_preview: String,
+    web_restore_preview: String,
     web_log: String,
     web_status: String,
 
@@ -291,10 +292,11 @@ impl App {
             diag_output: String::new(),
             raw_cmd: String::new(),
             cfg_path: crate::setup::default_backup_dir(),
-            backup_file: format!("{}\\ZTE_F670_backup.txt", crate::setup::default_backup_dir()),
+            backup_file: format!("{}\\ZTE_F670_backup.bin", crate::setup::default_backup_dir()),
             restore_file: String::new(),
             restore_report: String::new(),
             restore_preview: String::new(),
+            web_restore_preview: String::new(),
             web_log: String::new(),
             web_status: "Веб-режим не проверялся".into(),
             web_data: None,
@@ -419,7 +421,7 @@ impl App {
             if results.is_empty() && !w.busy {
                 // ничего
             }
-            if !results.is_empty() {
+            if !results.is_empty() && results.iter().any(|r| !matches!(r, Ok(Answer::WebProgress(_)))) {
                 w.busy = false;
             }
         }
@@ -554,20 +556,69 @@ impl App {
                     self.status = "Готово".into();
                 }
                 Ok(Answer::Text(t)) => {
-                    if self.web_mode {
-                        self.diag_output = t;
-                        self.web_status = "Готово".into();
-                    } else if self.page == Page::Backup || self.page == Page::Web {
+                    if self.page == Page::Backup || self.page == Page::Web {
                         self.web_log = t;
+                        self.web_status = "Готово".into();
+                    } else if self.web_mode {
+                        self.diag_output = t;
                         self.web_status = "Готово".into();
                     } else {
                         self.connected = true;
                         self.diag_output = t;
                     }
                 }
+                Ok(Answer::WebBackupSaved(msg)) => {
+                    if !self.web_log.is_empty() && !self.web_log.ends_with('\n') {
+                        self.web_log.push('\n');
+                    }
+                    self.web_log.push_str(&msg);
+                    self.web_status = "Готово".into();
+                }
+                Ok(Answer::WebBackupErr(e)) => {
+                    let line = format!("Ошибка сохранения копии: {e}");
+                    if !self.web_log.is_empty() && !self.web_log.ends_with('\n') {
+                        self.web_log.push('\n');
+                    }
+                    self.web_log.push_str(&line);
+                    let first = e.lines().next().unwrap_or("Ошибка").trim();
+                    let short: String = first.chars().take(60).collect();
+                    self.web_status = if first.chars().count() > 60 {
+                        format!("Ошибка: {short}…")
+                    } else {
+                        format!("Ошибка: {first}")
+                    };
+                    self.status = "Ошибка".into();
+                    self.toast(&line, false);
+                }
+                Ok(Answer::WebProgress(msg)) => {
+                    if !self.web_log.is_empty() && !self.web_log.ends_with('\n') {
+                        self.web_log.push('\n');
+                    }
+                    self.web_log.push_str(&msg);
+                    self.web_status = msg;
+                }
+                Ok(Answer::WebRestorePreview(text)) => {
+                    self.web_restore_preview = text;
+                    self.web_status = "Готово".into();
+                    self.status = "Готово".into();
+                }
+                Ok(Answer::WebRestoreResult { ok, text }) => {
+                    self.web_mode = true;
+                    self.web_log = text;
+                    self.web_status = if ok {
+                        "Настройки восстановлены из копии".into()
+                    } else {
+                        "Восстановление не выполнено".into()
+                    };
+                    self.status = if ok { "Готово".into() } else { "Ошибка".into() };
+                    self.toast(&self.web_status.clone(), ok);
+                    self.refresh_later();
+                }
                 Ok(Answer::Web(data, msg)) => {
                     self.web_mode = true;
-                    self.web_data = Some(*data);
+                    let d = *data;
+                    self.fill_passport(&d.pon_sn, &d.serial, &d.mac);
+                    self.web_data = Some(d);
                     self.web_status = msg.clone();
                     self.web_log = msg.clone();
                     self.status = "Готово".into();
@@ -621,7 +672,13 @@ impl App {
                     self.status = format!("Ошибка: {e}");
                     if self.page == Page::Backup || self.page == Page::Web || self.web_mode {
                         self.web_log = format!("Ошибка: {e}");
-                        self.web_status = format!("Ошибка: {e}");
+                        let first = e.lines().next().unwrap_or("Ошибка").trim();
+                        let short: String = first.chars().take(60).collect();
+                        self.web_status = if first.chars().count() > 60 {
+                            format!("Ошибка: {short}…")
+                        } else {
+                            format!("Ошибка: {first}")
+                        };
                     }
                     if e.contains("подключ") || e.contains("Связь потеряна") {
                         self.connected = false;
@@ -633,6 +690,19 @@ impl App {
 
     fn refresh_later(&mut self) {
         self.last_refresh = 0.0;
+    }
+
+    /// Заполнить пустые поля паспорта устройства данными с роутера.
+    fn fill_passport(&mut self, pon_sn: &str, serial: &str, mac: &str) {
+        if self.defaults.pon_sn.trim().is_empty() && !pon_sn.trim().is_empty() {
+            self.defaults.pon_sn = pon_sn.trim().to_string();
+        }
+        if self.defaults.serial.trim().is_empty() && !serial.trim().is_empty() {
+            self.defaults.serial = serial.trim().to_string();
+        }
+        if self.defaults.mac.trim().is_empty() && !mac.trim().is_empty() {
+            self.defaults.mac = mac.trim().to_string();
+        }
     }
 
     fn apply_refresh(&mut self, data: RefreshData) {
@@ -671,6 +741,15 @@ impl App {
             self.ntp3 = tables.cell("SNTP", 0, "NtpServer3");
         }
         self.tr069_interval = tables.cell("MgtServer", 0, "PeriodicInformInterval");
+        // Паспорт устройства: MAC из таблицы LAN, PON SN и серийный номер из пароля telnet
+        // (на роутерах МГТС пароль telnet совпадает с PON SN).
+        let mac = tables.cell("LAND", 0, "MAC");
+        let tel = self.defaults.telnet_password.trim().to_uppercase();
+        let tel_like_sn = (tel.starts_with("ZTE") || tel.starts_with("ALCL") || tel.starts_with("HWTC"))
+            && tel.len() >= 8
+            && tel.len() <= 24;
+        let pon = if tel_like_sn { tel } else { String::new() };
+        self.fill_passport(&pon, &pon, &mac);
         self.tables = tables;
         self.sys = data.sys;
         self.xml_len = data.xml_len;
@@ -832,13 +911,21 @@ impl App {
                         self.connect();
                     }
                     ui.add_space(8.0);
-                    egui::Frame::none()
+                    let card = egui::Frame::none()
                         .fill(theme::CARD)
                         .stroke(egui::Stroke::new(1.0, theme::BORDER))
                         .rounding(11.0)
                         .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
+                            // Панель снизу рисуется снизу вверх, поэтому адрес идёт первым.
+                            let sub = if self.web_mode {
+                                format!("{}  •  веб-интерфейс", self.defaults.host)
+                            } else {
+                                format!("{}  •  порт {}", self.defaults.host, self.defaults.telnet_port)
+                            };
+                            ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
+                            ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 let (c, t) = if self.web_mode {
                                     (theme::ACCENT, "Режим: веб-интерфейс")
@@ -851,14 +938,9 @@ impl App {
                                 ui.add_space(2.0);
                                 ui.label(RichText::new(t).size(13.0).strong().color(theme::TEXT));
                             });
-                            ui.add_space(2.0);
-                            let sub = if self.web_mode {
-                                format!("{}  •  веб-интерфейс", self.defaults.host)
-                            } else {
-                                format!("{}  •  порт {}", self.defaults.host, self.defaults.telnet_port)
-                            };
-                            ui.label(RichText::new(sub).size(11.5).color(theme::TEXT_MUTED));
                         });
+                    let resp = ui.interact(card.response.rect, ui.id().with("mode_card"), egui::Sense::click());
+                    resp.on_hover_text("Правая кнопка — сменить режим").context_menu(|ui| self.mode_menu(ui));
                     ui.add_space(6.0);
                 });
             });
@@ -885,13 +967,16 @@ impl App {
                     ui.label(RichText::new(name).size(17.0).strong().color(Color32::WHITE));
                     ui.add_space(14.0);
                     if self.web_mode {
-                        theme::chip(ui, theme::ACCENT, "Подключение: веб");
+                        let r = theme::chip_click(ui, theme::ACCENT, "Подключение: веб");
+                        r.on_hover_text("Правая кнопка — сменить режим").context_menu(|ui| self.mode_menu(ui));
                     } else if self.connected {
-                        theme::chip(ui, theme::OK, "Подключение: telnet");
+                        let r = theme::chip_click(ui, theme::OK, "Подключение: telnet");
+                        r.on_hover_text("Правая кнопка — сменить режим").context_menu(|ui| self.mode_menu(ui));
                         ui.add_space(4.0);
                         theme::chip(ui, theme::OK, &fmt_uptime(self.sys.uptime_sec));
                     } else {
-                        theme::chip(ui, theme::DANGER, "Не подключено");
+                        let r = theme::chip_click(ui, theme::DANGER, "Не подключено");
+                        r.on_hover_text("Правая кнопка — выбрать режим").context_menu(|ui| self.mode_menu(ui));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::primary_button(ui, "🔄  Обновить").clicked() {
@@ -923,12 +1008,12 @@ impl App {
                             }
                         }
                         ui.add_space(6.0);
-                        // Длинный текст обрезается, чтобы не залезать на бейджи слева.
+                        // Показываем только первую строку, остальное обрезается.
+                        let status_line = self.status.lines().next().unwrap_or("");
                         ui.add(
-                            egui::Label::new(RichText::new(&self.status).size(12.5).color(theme::TEXT_DIM))
+                            egui::Label::new(RichText::new(status_line).size(12.5).color(theme::TEXT_DIM))
                                 .truncate(),
-                        )
-                        .on_hover_text(&self.status);
+                        );
                     });
                 });
             });
@@ -2704,7 +2789,7 @@ impl App {
                 ui.end_row();
             });
             ui.add_space(4.0);
-            ui.label(RichText::new("Эти поля только показывают данные. Роутер они не меняют.").size(12.0).color(Color32::from_rgb(140, 148, 165)));
+            ui.label(RichText::new("Эти поля заполняются автоматически из данных роутера. Роутер они не меняют.").size(12.0).color(Color32::from_rgb(140, 148, 165)));
         });
 
         ui.add_space(10.0);
@@ -2746,139 +2831,10 @@ impl App {
 
         ui.add_space(10.0);
         panel(ui, "Резервная копия и опасные действия", |ui| {
-            ui.label("Папка для копии:");
-            theme::field(ui, &mut self.cfg_path, 360.0);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.button("📥 Скачать конфиг в файл").clicked() {
-                    if let Some(w) = self.worker.as_mut() {
-                        if !w.busy {
-                            w.send(Job::Backup { dir: self.cfg_path.clone() });
-                            self.status = "Скачиваю конфиг…".into();
-                        }
-                    }
-                }
-            });
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(RichText::new("ОПАСНЫЕ ДЕЙСТВИЯ").size(14.0).strong().color(Color32::from_rgb(240, 90, 90)));
+            ui.label(RichText::new("Сохранение и восстановление настроек, перезагрузка и сброс — в разделе «Резервная копия».").size(12.5).color(theme::TEXT_DIM));
             ui.add_space(4.0);
-            let danger_btn = |ui: &mut egui::Ui, text: &str| -> bool {
-                ui.add(
-                    egui::Button::new(RichText::new(text).size(14.5).strong().color(Color32::from_rgb(255, 232, 232)))
-                        .fill(Color32::from_rgb(120, 32, 36))
-                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(224, 78, 78)))
-                        .rounding(9.0)
-                        .min_size(egui::vec2(260.0, 38.0)),
-                )
-                .clicked()
-            };
-            if danger_btn(ui, "Перезагрузить роутер") {
-                self.danger(
-                    "Перезагрузить роутер",
-                    "Связь оборвётся на 1–3 минуты. Продолжить?",
-                    vec![],
-                    false,
-                    Some(Job::Reboot),
-                );
-            }
-            ui.add_space(6.0);
-            if danger_btn(ui, "Сбросить всё к заводским настройкам") {
-                self.danger(
-                    "Полный сброс роутера",
-                    "Все настройки будут стёрты: Wi-Fi, пароли, проброс портов, телефония. Роутер нужно будет заново настроить, доступ в интернет и телефон могут пропасть до прихода мастера. Точно сбросить?",
-                    vec![],
-                    false,
-                    Some(Job::FactoryReset),
-                );
-            }
-            ui.add_space(6.0);
-            ui.label(RichText::new("Сброс и перезагрузка всегда требуют подтверждения.").size(12.0).color(Color32::from_rgb(150, 158, 174)));
-        });
-
-        ui.add_space(10.0);
-        panel(ui, "Восстановление настроек из копии (telnet)", |ui| {
-            ui.label("Файл копии (.xml или .bin из «Скачать конфиг в файл» или .bin из веб-интерфейса роутера):");
-            ui.horizontal(|ui| {
-                theme::field(ui, &mut self.restore_file, 480.0);
-                if ui.button("Обзор…").clicked() {
-                    self.open_picker(PickerTarget::TelnetRestoreFile);
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if theme::soft_button(ui, "📋  Предпросмотр изменений").clicked() {
-                    let path = self.restore_file.trim().to_string();
-                    if path.is_empty() {
-                        self.toast("Укажи файл копии", false);
-                    } else if !std::path::Path::new(&path).is_file() {
-                        self.toast("Файл копии не найден", false);
-                    } else {
-                        self.restore_preview.clear();
-                        self.restore_report.clear();
-                        if let Some(w) = self.worker.as_mut() {
-                            if !w.busy {
-                                w.send(Job::RestorePreview { path });
-                                self.status = "Читаю копию и настройки роутера…".into();
-                            } else {
-                                self.toast("Подожди: предыдущая операция ещё идёт", false);
-                            }
-                        }
-                    }
-                }
-                ui.label(RichText::new("Покажет поля, которые изменятся. Настройки роутера не меняются.").size(12.0).color(Color32::from_rgb(150, 158, 174)));
-            });
-            if !self.restore_preview.is_empty() {
-                ui.add_space(8.0);
-                egui::Frame::none()
-                    .fill(theme::INPUT)
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                    .rounding(9.0)
-                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        egui::ScrollArea::vertical()
-                            .id_salt("restore_preview_scroll")
-                            .max_height(320.0)
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(&self.restore_preview)
-                                        .monospace()
-                                        .size(12.0)
-                                        .color(Color32::from_rgb(200, 222, 240)),
-                                );
-                            });
-                    });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if theme::danger_button(ui, "Восстановить настройки из копии").clicked() {
-                    let path = self.restore_file.trim().to_string();
-                    if path.is_empty() {
-                        self.toast("Укажи файл копии", false);
-                    } else if !std::path::Path::new(&path).is_file() {
-                        self.toast("Файл копии не найден", false);
-                    } else {
-                        self.danger(
-                            "Восстановить настройки из копии",
-                            "Будут восстановлены Wi-Fi, LAN/DHCP, проброс портов, привязки MAC-IP, DMZ, UPnP, DNS, брандмауэр, DDNS, SNTP, Samba, FTP и журнал. WAN, TR-069, пользователи, telnet и телефония останутся как сейчас. Лишние текущие правила и привязки не удаляются. Изменённые поля будут сохранены во флеш-память роутера. Продолжить?",
-                            vec![],
-                            false,
-                            Some(Job::RestoreTelnet { path }),
-                        );
-                    }
-                }
-                ui.label(RichText::new("Меняются только поля, которые отличаются от текущих. Сначала нажми «Предпросмотр изменений».").size(12.0).color(Color32::from_rgb(150, 158, 174)));
-            });
-            if !self.restore_report.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(&self.restore_report)
-                        .monospace()
-                        .size(12.0)
-                        .color(Color32::from_rgb(180, 215, 190)),
-                );
+            if theme::soft_button(ui, "Открыть «Резервная копия»").clicked() {
+                self.page = Page::Backup;
             }
         });
     }
@@ -2915,6 +2871,58 @@ impl App {
         self.page = Page::Dashboard;
         self.wifi_web_edit = None;
         self.port_edit = None;
+    }
+
+    /// Переключиться с веб-режима на telnet.
+    fn switch_to_telnet(&mut self) {
+        self.web_mode = false;
+        self.web_data = None;
+        self.web_auto_load = false;
+        self.web_status = "Веб-режим не подключён".into();
+        self.wifi_web_edit = None;
+        self.port_edit = None;
+        self.page = Page::Dashboard;
+        self.connect();
+    }
+
+    /// Меню смены режима (вызывается по правой кнопке на бейдже или карточке режима).
+    fn mode_menu(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(230.0);
+        if self.web_mode {
+            ui.label(RichText::new("Сейчас: веб-режим").size(12.0).color(theme::TEXT_MUTED));
+            if ui.button("Переключиться на telnet").clicked() {
+                ui.close_menu();
+                self.switch_to_telnet();
+            }
+            if ui.button("Отключиться от веба").clicked() {
+                ui.close_menu();
+                self.web_disconnect();
+            }
+        } else if self.connected {
+            ui.label(RichText::new("Сейчас: telnet").size(12.0).color(theme::TEXT_MUTED));
+            if ui.button("Переключиться на веб").clicked() {
+                ui.close_menu();
+                self.web_connect();
+            }
+            if ui.button("Отключиться от telnet").clicked() {
+                ui.close_menu();
+                if let Some(w) = self.worker.as_mut() {
+                    w.send(Job::Disconnect);
+                }
+                self.connected = false;
+                self.status = "Отключено".into();
+            }
+        } else {
+            ui.label(RichText::new("Сейчас нет связи").size(12.0).color(theme::TEXT_MUTED));
+            if ui.button("Подключиться по telnet").clicked() {
+                ui.close_menu();
+                self.connect();
+            }
+            if ui.button("Подключиться через веб").clicked() {
+                ui.close_menu();
+                self.web_connect();
+            }
+        }
     }
 
     fn web_page(&mut self, ui: &mut egui::Ui) {
@@ -3623,7 +3631,7 @@ impl App {
         });
         ui.add_space(10.0);
         panel(ui, "Резервная копия и опасные действия", |ui| {
-            ui.label(RichText::new("Сохранение и восстановление настроек, смена пароля и другие действия — в разделе «Резервная копия».").size(12.5).color(theme::TEXT_DIM));
+            ui.label(RichText::new("Сохранение и восстановление настроек, перезагрузка и сброс — в разделе «Резервная копия».").size(12.5).color(theme::TEXT_DIM));
         });
     }
 
@@ -3807,13 +3815,7 @@ impl App {
         let start = if std::path::Path::new(&candidate).is_dir() {
             candidate
         } else {
-            let user = std::env::var("USERNAME").unwrap_or_default();
-            let d = format!("C:\\Users\\{}\\OneDrive\\Desktop", user);
-            if std::path::Path::new(&d).is_dir() {
-                d
-            } else {
-                "C:\\".to_string()
-            }
+            user_folder("Desktop").unwrap_or_else(|| "C:\\".to_string())
         };
         let file_name = if file_mode {
             std::path::Path::new(&source)
@@ -3867,6 +3869,19 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label("Папка:");
                         ui.label(RichText::new(&p.dir).monospace().color(Color32::from_rgb(160, 210, 255)));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Быстрый переход:");
+                        if let Some(d) = user_folder("Desktop") {
+                            if ui.button("Рабочий стол").clicked() {
+                                nav = Some(d);
+                            }
+                        }
+                        if let Some(d) = user_folder("Documents") {
+                            if ui.button("Мои документы").clicked() {
+                                nav = Some(d);
+                            }
+                        }
                     });
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Вверх").clicked() {
@@ -4078,6 +4093,170 @@ impl App {
     // ---------- Резервная копия (веб-режим) ----------
 
     fn page_backup(&mut self, ui: &mut egui::Ui) {
+        if self.web_mode {
+            self.page_backup_web(ui);
+        } else {
+            self.page_backup_telnet(ui);
+        }
+    }
+
+    fn page_backup_telnet(&mut self, ui: &mut egui::Ui) {
+        self.ensure_worker();
+        theme::page_title(ui, "Резервная копия", "Сохранение и восстановление настроек через telnet. Копия — файл .bin, как в веб-интерфейсе роутера.");
+        ui.add_space(12.0);
+        if !self.connected {
+            ui.label(RichText::new("Сейчас нет связи по telnet. Нажми «Подключиться» внизу слева.").size(13.0).color(Color32::from_rgb(230, 180, 80)));
+            ui.add_space(8.0);
+        }
+
+        panel(ui, "Сохранение настроек в файл", |ui| {
+            ui.label("Папка для копии:");
+            ui.horizontal(|ui| {
+                theme::field(ui, &mut self.cfg_path, 420.0);
+                if ui.button("Обзор…").clicked() {
+                    self.open_picker(PickerTarget::CfgDir);
+                }
+            });
+            ui.add_space(6.0);
+            if theme::primary_button(ui, "💾  Сохранить резервную копию").clicked() {
+                if let Some(w) = self.worker.as_mut() {
+                    if !w.busy {
+                        w.send(Job::Backup { dir: self.cfg_path.clone() });
+                        self.status = "Скачиваю конфиг…".into();
+                    }
+                }
+            }
+            ui.label(
+                RichText::new("Файл .bin, зашифрован как родная резервная копия роутера. В копию входят все настройки роутера.")
+                    .size(12.0)
+                    .color(Color32::from_rgb(150, 158, 174)),
+            );
+        });
+
+        ui.add_space(10.0);
+        panel(ui, "Восстановление из файла", |ui| {
+            ui.label("Файл копии (.bin, зашифрованная резервная копия):");
+            ui.horizontal(|ui| {
+                theme::field(ui, &mut self.restore_file, 480.0);
+                if ui.button("Обзор…").clicked() {
+                    self.open_picker(PickerTarget::TelnetRestoreFile);
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::soft_button(ui, "📋  Предпросмотр изменений").clicked() {
+                    let path = self.restore_file.trim().to_string();
+                    if path.is_empty() {
+                        self.toast("Укажи файл копии", false);
+                    } else if !std::path::Path::new(&path).is_file() {
+                        self.toast("Файл копии не найден", false);
+                    } else {
+                        self.restore_preview.clear();
+                        self.restore_report.clear();
+                        if let Some(w) = self.worker.as_mut() {
+                            if !w.busy {
+                                w.send(Job::RestorePreview { path });
+                                self.status = "Читаю копию и настройки роутера…".into();
+                            } else {
+                                self.toast("Подожди: предыдущая операция ещё идёт", false);
+                            }
+                        }
+                    }
+                }
+                ui.label(RichText::new("Покажет поля, которые изменятся. Настройки роутера не меняются.").size(12.0).color(Color32::from_rgb(150, 158, 174)));
+            });
+            if !self.restore_preview.is_empty() {
+                ui.add_space(8.0);
+                egui::Frame::none()
+                    .fill(theme::INPUT)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .rounding(9.0)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("restore_preview_scroll")
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&self.restore_preview)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(200, 222, 240)),
+                                );
+                            });
+                    });
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::danger_button(ui, "Восстановить настройки из копии").clicked() {
+                    let path = self.restore_file.trim().to_string();
+                    if path.is_empty() {
+                        self.toast("Укажи файл копии", false);
+                    } else if !std::path::Path::new(&path).is_file() {
+                        self.toast("Файл копии не найден", false);
+                    } else {
+                        self.danger(
+                            "Восстановить настройки из копии",
+                            "Будут восстановлены Wi-Fi, LAN/DHCP, проброс портов, привязки MAC-IP, DMZ, UPnP, DNS, брандмауэр, DDNS, SNTP, Samba, FTP и журнал. WAN, TR-069, пользователи, telnet и телефония останутся как сейчас. Лишние текущие правила и привязки не удаляются. Изменённые поля будут сохранены во флеш-память роутера. Продолжить?",
+                            vec![],
+                            false,
+                            Some(Job::RestoreTelnet { path }),
+                        );
+                    }
+                }
+                ui.label(RichText::new("Меняются только поля, которые отличаются от текущих. Сначала нажми «Предпросмотр изменений».").size(12.0).color(Color32::from_rgb(150, 158, 174)));
+            });
+            if !self.restore_report.is_empty() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(&self.restore_report)
+                        .monospace()
+                        .size(12.0)
+                        .color(Color32::from_rgb(180, 215, 190)),
+                );
+            }
+        });
+
+        ui.add_space(10.0);
+        panel(ui, "Опасные действия", |ui| {
+            ui.label(RichText::new("ОПАСНЫЕ ДЕЙСТВИЯ").size(14.0).strong().color(Color32::from_rgb(240, 90, 90)));
+            ui.add_space(4.0);
+            let danger_btn = |ui: &mut egui::Ui, text: &str| -> bool {
+                ui.add(
+                    egui::Button::new(RichText::new(text).size(14.5).strong().color(Color32::from_rgb(255, 232, 232)))
+                        .fill(Color32::from_rgb(120, 32, 36))
+                        .stroke(egui::Stroke::new(1.0, Color32::from_rgb(224, 78, 78)))
+                        .rounding(9.0)
+                        .min_size(egui::vec2(260.0, 38.0)),
+                )
+                .clicked()
+            };
+            if danger_btn(ui, "Перезагрузить роутер") {
+                self.danger(
+                    "Перезагрузить роутер",
+                    "Связь оборвётся на 1–3 минуты. Продолжить?",
+                    vec![],
+                    false,
+                    Some(Job::Reboot),
+                );
+            }
+            ui.add_space(6.0);
+            if danger_btn(ui, "Сбросить всё к заводским настройкам") {
+                self.danger(
+                    "Полный сброс роутера",
+                    "Все настройки будут стёрты: Wi-Fi, пароли, проброс портов, телефония. Роутер нужно будет заново настроить, доступ в интернет и телефон могут пропасть до прихода мастера. Точно сбросить?",
+                    vec![],
+                    false,
+                    Some(Job::FactoryReset),
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new("Сброс и перезагрузка всегда требуют подтверждения.").size(12.0).color(Color32::from_rgb(150, 158, 174)));
+        });
+    }
+
+    fn page_backup_web(&mut self, ui: &mut egui::Ui) {
         self.ensure_worker();
         theme::page_title(ui, "Резервная копия", "Сохранение и восстановление настроек через веб-интерфейс роутера. Работает, когда telnet закрыт.");
         ui.add_space(12.0);
@@ -4117,7 +4296,7 @@ impl App {
                 }
             }
             ui.label(
-                RichText::new("В копию входят: Wi-Fi (имена, пароли, скрытость), проброс портов, привязки MAC-IP, DMZ, UPnP, DNS, брандмауэр, LAN/DHCP.")
+                RichText::new("Файл .bin, зашифрованный как родная резервная копия роутера. В копию входят: Wi-Fi (имена, пароли, скрытость), проброс портов, привязки MAC-IP, DMZ, UPnP, DNS, брандмауэр, LAN/DHCP.")
                     .size(12.0)
                     .color(Color32::from_rgb(150, 158, 174)),
             );
@@ -4125,7 +4304,7 @@ impl App {
 
         ui.add_space(10.0);
         panel(ui, "Восстановление из файла", |ui| {
-            ui.label("Путь к файлу копии:");
+            ui.label("Путь к файлу копии (.bin):");
             ui.horizontal(|ui| {
                 theme::field(ui, &mut self.backup_file, 520.0);
                 if ui.button("Обзор…").clicked() {
@@ -4134,25 +4313,101 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if theme::danger_button(ui, "Восстановить настройки из копии").clicked() {
-                    if let Some(w) = self.worker.as_mut() {
-                        if !w.busy {
-                            w.send(Job::WebRestore { path: self.backup_file.clone() });
-                            self.web_status = "Восстанавливаю настройки…".into();
+                if theme::soft_button(ui, "📋  Предпросмотр изменений").clicked() {
+                    let path = self.backup_file.trim().to_string();
+                    if path.is_empty() {
+                        self.toast("Укажи файл копии", false);
+                    } else if !std::path::Path::new(&path).is_file() {
+                        self.toast("Файл копии не найден", false);
+                    } else {
+                        self.web_restore_preview.clear();
+                        if let Some(w) = self.worker.as_mut() {
+                            if !w.busy {
+                                w.send(Job::WebRestorePreview { path });
+                                self.web_status = "Читаю копию и настройки роутера…".into();
+                            } else {
+                                self.toast("Подожди: предыдущая операция ещё идёт", false);
+                            }
                         }
                     }
                 }
-                ui.label(RichText::new("Будут заменены Wi-Fi, проброс портов, привязки MAC-IP, DMZ, UPnP, брандмауэр.").size(12.0).color(Color32::from_rgb(220, 150, 150)));
+                ui.label(RichText::new("Покажет настройки, которые изменятся. Настройки роутера не меняются.").size(12.0).color(Color32::from_rgb(150, 158, 174)));
             });
+            if !self.web_restore_preview.is_empty() {
+                ui.add_space(8.0);
+                egui::Frame::none()
+                    .fill(theme::INPUT)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .rounding(9.0)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("web_restore_preview_scroll")
+                            .max_height(240.0)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&self.web_restore_preview)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(Color32::from_rgb(200, 222, 240)),
+                                );
+                            });
+                    });
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::danger_button(ui, "Восстановить настройки из копии").clicked() {
+                    let path = self.backup_file.trim().to_string();
+                    if path.is_empty() {
+                        self.toast("Укажи файл копии", false);
+                    } else if !std::path::Path::new(&path).is_file() {
+                        self.toast("Файл копии не найден", false);
+                    } else {
+                        self.danger(
+                            "Восстановить настройки из копии",
+                            "Будут заменены Wi-Fi, проброс портов, привязки MAC-IP, DMZ, UPnP, брандмауэр, DNS, LAN/DHCP (адрес роутера, маска, пул адресов, время аренды). Перед изменением программа сохранит текущие настройки. Если какой-то шаг не пройдёт, прежние настройки будут возвращены. Восстановление может занять несколько минут. Продолжить?",
+                            vec![],
+                            false,
+                            Some(Job::WebRestore { path }),
+                        );
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Будут заменены Wi-Fi, проброс портов, привязки MAC-IP, DMZ, UPnP, брандмауэр, DNS, LAN/DHCP. Восстановление может занять несколько минут; ход работы виден в журнале ниже.").size(12.0).color(Color32::from_rgb(220, 150, 150)));
         });
 
         ui.add_space(10.0);
         panel(ui, "Журнал веб-режима", |ui| {
-            egui::ScrollArea::vertical().max_height(220.0).stick_to_bottom(true).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
                 if self.web_log.is_empty() {
                     ui.label(RichText::new("Пока пусто").color(Color32::from_rgb(140, 148, 165)));
                 }
-                ui.label(RichText::new(&self.web_log).monospace().size(12.0).color(Color32::from_rgb(180, 215, 190)));
+                for line in self.web_log.lines() {
+                    let t = line.trim_end();
+                    if t.is_empty() {
+                        ui.add_space(6.0);
+                        continue;
+                    }
+                    let low = t.to_lowercase();
+                    let bad = low.contains("ошибка") || low.contains("не удалось") || low.contains("остановлено") || low.contains("отменено");
+                    let good = low.ends_with(": ок")
+                        || low.ends_with(": без изменений")
+                        || low.starts_with("настройки восстановлены")
+                        || low.starts_with("проверка: все")
+                        || low.starts_with("прежние настройки возвращены");
+                    let rich = if bad {
+                        RichText::new(t).size(12.5).color(Color32::from_rgb(240, 120, 120))
+                    } else if good {
+                        RichText::new(t).size(12.5).color(Color32::from_rgb(120, 205, 140))
+                    } else if t.ends_with('…') {
+                        RichText::new(t).size(12.5).color(Color32::from_rgb(150, 190, 230))
+                    } else {
+                        RichText::new(t).size(12.5).strong().color(Color32::from_rgb(225, 230, 240))
+                    };
+                    ui.label(rich);
+                }
             });
         });
     }
@@ -4391,12 +4646,64 @@ fn cur_psk_len(s: &str) -> usize {
     s.chars().count().min(16)
 }
 
+/// Папка пользователя (Рабочий стол, Документы): сначала в OneDrive, потом в профиле.
+fn user_folder(sub: &str) -> Option<String> {
+    let user = std::env::var("USERPROFILE").ok().or_else(|| {
+        std::env::var("USERNAME").ok().map(|u| format!("C:\\Users\\{u}"))
+    })?;
+    for cand in [format!("{user}\\OneDrive\\{sub}"), format!("{user}\\{sub}")] {
+        if std::path::Path::new(&cand).is_dir() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+/// Служебные папки и файлы, которые не надо показывать в выборе файла.
+fn is_service_entry(ent: &std::fs::DirEntry, name: &str, is_dir: bool) -> bool {
+    if name.starts_with('.') || name.starts_with('$') || name.starts_with("~$") {
+        return true;
+    }
+    let low = name.to_lowercase();
+    if matches!(
+        low.as_str(),
+        "desktop.ini"
+            | "thumbs.db"
+            | "ehthumbs.db"
+            | "system volume information"
+            | "appdata"
+            | "temp"
+            | "tmp"
+            | "temporary internet files"
+    ) {
+        return true;
+    }
+    if !is_dir && (low.ends_with(".tmp") || low.ends_with(".temp")) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if let Ok(md) = ent.metadata() {
+            let a = md.file_attributes();
+            // Скрытые (0x2) и системные (0x4).
+            if a & 0x2 != 0 || a & 0x4 != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn fs_list(dir: &str) -> Result<Vec<(String, bool)>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("Не удалось открыть {}: {}", dir, e))?;
     let mut out = Vec::new();
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().to_string();
         let is_dir = ent.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_service_entry(&ent, &name, is_dir) {
+            continue;
+        }
         out.push((name, is_dir));
     }
     out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
@@ -4495,6 +4802,11 @@ impl eframe::App for App {
                     if let Some(w) = self.worker.as_mut() {
                         if !w.busy {
                             self.web_status = "Отправляю на роутер…".into();
+                            if matches!(job, Job::WebRestore { .. }) {
+                                self.web_log = "Начинаю восстановление настроек из копии…".into();
+                                self.web_restore_preview.clear();
+                                self.web_status = "Восстанавливаю настройки…".into();
+                            }
                             w.send(job);
                         } else {
                             self.web_status = "Подожди: предыдущая операция ещё идёт".into();
