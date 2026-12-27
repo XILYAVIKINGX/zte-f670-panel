@@ -1,0 +1,16 @@
+[package]
+name = "router-gui"
+version = "0.1.0"
+edition = "2021"
+description = "ZTE F670 MGTS control panel"
+
+[dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+aes = "0.8"
+flate2 = "1"
+hex = "0.4"
+chrono = "0.4"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 2
