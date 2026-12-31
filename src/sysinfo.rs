@@ -269,6 +269,141 @@ fn parse_wlan_list(txt: &str, out: &mut Vec<WifiClient>) {
     }
 }
 
+/// Одна найденная Wi-Fi сеть (из iwlist wlan0 scan).
+pub struct ScanNet {
+    pub ssid: String,
+    pub mac: String,
+    pub chan: String,
+    pub signal: i32,
+    pub security: String,
+}
+
+/// Разобрать вывод iwlist wlan0 scan в список сетей.
+pub fn parse_iwlist(txt: &str) -> Vec<ScanNet> {
+    let mut out: Vec<ScanNet> = Vec::new();
+    let mut cur: Option<ScanNet> = None;
+    let mut wpa = false;
+    let mut wpa2 = false;
+    let mut encrypt = false;
+    for line in txt.lines() {
+        let l = line.trim();
+        if let Some(rest) = l.strip_prefix("Cell ") {
+            if let Some(n) = cur.take() {
+                out.push(finish_net(n, encrypt, wpa, wpa2));
+            }
+            let mac = rest.split("Address:").nth(1).unwrap_or("").trim().to_string();
+            cur = Some(ScanNet { ssid: String::new(), mac, chan: String::new(), signal: 0, security: String::new() });
+            wpa = false;
+            wpa2 = false;
+            encrypt = false;
+            continue;
+        }
+        let Some(n) = cur.as_mut() else { continue };
+        if let Some(rest) = l.strip_prefix("ESSID:") {
+            n.ssid = rest.trim().trim_matches('"').to_string();
+        } else if l.starts_with("Frequency:") {
+            if let Some(i) = l.find("Channel ") {
+                n.chan = l[i + 8..].trim_matches(')').trim().to_string();
+            }
+        } else if let Some(i) = l.find("Signal level=") {
+            let v = &l[i + 13..];
+            let num: String = v.chars().take_while(|c| *c == '-' || c.is_ascii_digit()).collect();
+            if let Ok(sig) = num.parse::<i32>() {
+                n.signal = sig;
+            }
+        } else if l.starts_with("Encryption key:") {
+            encrypt = l.ends_with("on");
+        } else if l.starts_with("IE: IEEE 802.11i/WPA2") {
+            wpa2 = true;
+        } else if l.starts_with("IE: WPA Version") || l.starts_with("IE: IEEE 802.11i/WPA ") {
+            wpa = true;
+        } else if l.starts_with("Authentication Suites") {
+            if l.contains("802.1x") || l.to_lowercase().contains("eap") {
+                wpa2 = true;
+            }
+        }
+    }
+    if let Some(n) = cur.take() {
+        out.push(finish_net(n, encrypt, wpa, wpa2));
+    }
+    out
+}
+
+fn finish_net(mut n: ScanNet, encrypt: bool, wpa: bool, wpa2: bool) -> ScanNet {
+    n.security = if !encrypt {
+        "открытая".into()
+    } else if wpa2 && wpa {
+        "WPA/WPA2".into()
+    } else if wpa2 {
+        "WPA2".into()
+    } else if wpa {
+        "WPA".into()
+    } else {
+        "защищена".into()
+    };
+    n
+}
+
+/// Текст для окна вывода: полосы сигнала и ровные столбцы.
+pub fn format_scan_nets(nets: &[ScanNet]) -> String {
+    let mut list: Vec<&ScanNet> = nets.iter().collect();
+    list.sort_by(|a, b| b.signal.cmp(&a.signal));
+    let ssid_w = list.iter().map(|n| n.ssid.chars().count()).max().unwrap_or(4).clamp(4, 28);
+    let mac_w = 17usize;
+    let hints: Vec<String> = list.iter().map(|n| crate::oui::scan_hint(&n.mac, &n.ssid)).collect();
+    let hint_w = hints.iter().map(|h| h.chars().count()).max().unwrap_or(10).clamp(10, 58);
+    let mut s = String::new();
+    s.push_str(&format!("Найдено сетей: {}\n", list.len()));
+    s.push_str(&format!("{:<w$}  {:<mw$}  {:<4}  {:<14}  {:<11}  {}", "Название сети", "MAC-адрес", "Канал", "Сигнал", "Защита", "Похоже на", w = ssid_w, mw = mac_w));
+    s.push_str("\n");
+    for (n, hint0) in list.iter().zip(hints.iter()) {
+        let mut hint = hint0.clone();
+        if hint.chars().count() > hint_w {
+            hint = hint.chars().take(hint_w - 1).collect::<String>() + "…";
+        }
+        let mut name = if n.ssid.is_empty() { "(без имени)".to_string() } else { n.ssid.clone() };
+        if name.chars().count() > ssid_w {
+            name = name.chars().take(ssid_w.saturating_sub(1)).collect::<String>() + "…";
+        }
+        let mac = if n.mac.trim().is_empty() { "-".to_string() } else { n.mac.clone() };
+        s.push_str(&format!(
+            "{:<w$}  {:<mw$}  {:<4}  {:<14}  {:<11}  {}\n",
+            name,
+            mac,
+            if n.chan.is_empty() { "-".to_string() } else { n.chan.clone() },
+            signal_view(n.signal),
+            n.security,
+            hint,
+            w = ssid_w,
+            mw = mac_w
+        ));
+    }
+    s.push_str("\n«Похоже на» — это предположение по названию сети и MAC-адресу, а не точные данные.");
+    s.trim_end().to_string()
+}
+
+/// Сигнал как полоски и дБм.
+pub fn signal_view(dbm: i32) -> String {
+    let bars = if dbm >= -55 {
+        4
+    } else if dbm >= -67 {
+        3
+    } else if dbm >= -78 {
+        2
+    } else {
+        1
+    };
+    let mut s = String::new();
+    for i in 1..=4 {
+        if i <= bars {
+            s.push('█');
+        } else {
+            s.push('░');
+        }
+    }
+    format!("{} {} дБм", s, dbm)
+}
+
 pub fn fmt_uptime(sec: u64) -> String {
     let d = sec / 86400;
     let h = (sec % 86400) / 3600;

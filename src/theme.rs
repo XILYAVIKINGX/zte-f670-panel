@@ -450,3 +450,29 @@ pub fn chip(ui: &mut Ui, color: Color32, text: &str) {
             });
         });
 }
+
+// Переключатель-тумблер «включено/выключено».
+pub fn switch(ui: &mut Ui, value: &mut bool) -> Response {
+    let desired = egui::vec2(42.0, 22.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool(resp.id, *value);
+        let bg = Color32::from_rgb(
+            (BORDER_HI.r() as f32 + (ACCENT.r() as f32 - BORDER_HI.r() as f32) * t) as u8,
+            (BORDER_HI.g() as f32 + (ACCENT.g() as f32 - BORDER_HI.g() as f32) * t) as u8,
+            (BORDER_HI.b() as f32 + (ACCENT.b() as f32 - BORDER_HI.b() as f32) * t) as u8,
+        );
+        ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
+        if resp.hovered() {
+            ui.painter().rect_stroke(rect.expand(1.0), rect.height() / 2.0, Stroke::new(1.0, ACCENT_SOFT));
+        }
+        let r = rect.height() / 2.0 - 2.5;
+        let x = if *value { rect.right() - rect.height() / 2.0 } else { rect.left() + rect.height() / 2.0 };
+        ui.painter().circle_filled(egui::pos2(x, rect.center().y), r, Color32::from_rgb(240, 245, 255));
+    }
+    if resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}

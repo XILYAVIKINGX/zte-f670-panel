@@ -145,6 +145,7 @@ pub struct App {
     log: Vec<(String, bool)>,
     toast: Option<Toast>,
     confirm: Option<Confirm>,
+    wifi_list: Option<u8>,
     last_refresh: f64,
     auto_refresh: bool,
     auto_refresh_sec: f64,
@@ -255,6 +256,7 @@ impl App {
             log: Vec::new(),
             toast: None,
             confirm: None,
+            wifi_list: None,
             last_refresh: 0.0,
             auto_refresh: true,
             auto_refresh_sec: 15.0,
@@ -1524,8 +1526,12 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             card(ui, "⏱", "Время работы", &fmt_uptime(self.sys.uptime_sec), "с момента включения", Color32::from_rgb(80, 170, 250), cw);
             card(ui, "📈", "Память", &format!("{:.0}%", self.sys.mem_used_pct), &format!("занято {} из {} МБ", (self.sys.mem_total_kb - self.sys.mem_free_kb) / 1024, self.sys.mem_total_kb / 1024), Color32::from_rgb(150, 110, 230), cw);
-            card(ui, "📡", "Клиенты Wi-Fi 2.4 ГГц", &format!("{}", self.sys.wifi_clients_24.len()), "подключено сейчас", Color32::from_rgb(90, 200, 140), cw);
-            card(ui, "📶", "Клиентов Wi-Fi 5 ГГц", &format!("{}", self.sys.wifi_clients_5.len()), "подключено сейчас", Color32::from_rgb(70, 190, 200), cw);
+            if card_click(ui, "📡", "Клиенты Wi-Fi 2.4 ГГц", &format!("{}", self.sys.wifi_clients_24.len()), "нажми, чтобы увидеть список", Color32::from_rgb(90, 200, 140), cw) {
+                self.wifi_list = Some(0);
+            }
+            if card_click(ui, "📶", "Клиенты Wi-Fi 5 ГГц", &format!("{}", self.sys.wifi_clients_5.len()), "нажми, чтобы увидеть список", Color32::from_rgb(70, 190, 200), cw) {
+                self.wifi_list = Some(1);
+            }
         });
         ui.add_space(16.0);
 
@@ -1787,13 +1793,12 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("Точка {}  ({})", i + 1, if i < 4 { "2.4 ГГц" } else { "5 ГГц" })).size(14.5).strong().color(Color32::WHITE));
                         ui.add_space(10.0);
-                        ui.label(RichText::new(if on { "включена" } else { "выключена" }).color(if on { Color32::from_rgb(90, 220, 140) } else { Color32::from_rgb(140, 148, 165) }));
                         if hidden {
                             ui.label(RichText::new("скрытая").color(Color32::from_rgb(230, 180, 80)));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let mut en = on;
-                            if ui.checkbox(&mut en, "Включена").changed() {
+                            if switch_row(ui, &mut en, "Включена").changed() {
                                 *pending = Some((ops::wifi_enable(i, en), format!("Wi-Fi точка {}", i + 1)));
                             }
                         });
@@ -1839,12 +1844,12 @@ impl App {
                             });
                         }
                         let mut h = hidden;
-                        if ui.checkbox(&mut h, "Скрывать имя сети (SSID)").changed() {
+                        if switch_row(ui, &mut h, "Скрывать имя сети (SSID)").changed() {
                             *pending = Some((ops::wifi_hidden(i, h), format!("Скрытость точки {}", i + 1)));
                         }
                         let iso = self.tables.cell("WLANCfg", i, "VapIsolationEnable") == "1";
                         let mut iso_v = iso;
-                        if ui.checkbox(&mut iso_v, "Изоляция клиентов (они не видят друг друга)").changed() {
+                        if switch_row(ui, &mut iso_v, "Изоляция клиентов (они не видят друг друга)").changed() {
                             *pending = Some((ops::wifi_isolate(i, iso_v), format!("Изоляция точки {}", i + 1)));
                         }
                     } else {
@@ -2114,7 +2119,7 @@ impl App {
                             let _ = names::save(&self.bind_names);
                         }
                         let mut v = en;
-                        if ui.checkbox(&mut v, "").changed() {
+                        if theme::switch(ui, &mut v).changed() {
                             *pending = Some((ops::dev_bind_enable(r, v), format!("Привязка {ip}")));
                         }
                         if unnamed {
@@ -2194,7 +2199,7 @@ impl App {
             for (i, f) in alg.iter().enumerate() {
                 let on = self.tables.cell("FWALG", 0, f) == "1";
                 let mut v = on;
-                if ui.checkbox(&mut v, names[i]).changed() {
+                if switch_row(ui, &mut v, names[i]).changed() {
                     *pending = Some((vec![WriteCmd { table: "FWALG".into(), row: 0, field: f.to_string(), value: if v { "1".into() } else { "0".into() } }], names[i].into()));
                 }
             }
@@ -2231,7 +2236,7 @@ impl App {
                 ui.label(proto);
                 ui.label(&lvl);
                 let mut v = en;
-                if ui.checkbox(&mut v, "").changed() {
+                if theme::switch(ui, &mut v).changed() {
                     if name.starts_with("AllowPing") || name.contains("Forbid") {
                         self.danger(
                             "Изменить правило брандмауэра",
@@ -2284,7 +2289,7 @@ impl App {
                 ui.label(self.tables.cell("FWPM", r, "InternalHost"));
                 ui.label(self.tables.cell("FWPM", r, "MinIntPort"));
                 let mut v = en;
-                if ui.checkbox(&mut v, "").changed() {
+                if theme::switch(ui, &mut v).changed() {
                     if !v && name.contains("RDP") {
                         self.danger("Выключить проброс портов", &format!("Правило «{name}» будет выключено. RDP из интернета перестанет работать. Продолжить?"), ops::portmap_enable(r, false), true, None);
                     } else {
@@ -2455,7 +2460,7 @@ impl App {
             });
             ui.add_space(6.0);
             let mut v = en;
-            if ui.checkbox(&mut v, "Включить DMZ").changed() {
+            if switch_row(ui, &mut v, "Включить DMZ").changed() {
                 if v {
                     if let Err(e) = crate::validate::ipv4(&self.dmz_ip) {
                         self.toast(&format!("Адрес DMZ: {e}"), false);
@@ -2533,7 +2538,7 @@ impl App {
         panel(ui, "DDNS (доменное имя для вашего IP)", |ui| {
             let en = self.tables.cell("DDNSClient", 0, "Enable") == "1";
             let mut v = en;
-            if ui.checkbox(&mut v, "Включить DDNS").changed() {
+            if switch_row(ui, &mut v, "Включить DDNS").changed() {
                 *pending = Some((ops::ddns_enable(v), "DDNS".into()));
             }
             ui.add_space(6.0);
@@ -2563,7 +2568,7 @@ impl App {
         panel(ui, "SNTP (точное время)", |ui| {
             let en = self.tables.cell("SNTP", 0, "Enable") == "1";
             let mut v = en;
-            if ui.checkbox(&mut v, "Включить синхронизацию времени").changed() {
+            if switch_row(ui, &mut v, "Включить синхронизацию времени").changed() {
                 *pending = Some((ops::ntp_enable(v), "SNTP".into()));
             }
             ui.add_space(6.0);
@@ -2613,7 +2618,7 @@ impl App {
         panel(ui, "Журнал событий", |ui| {
             let en = self.tables.cell("Log", 0, "LogEnable") == "1";
             let mut v = en;
-            if ui.checkbox(&mut v, "Вести журнал").changed() {
+            if switch_row(ui, &mut v, "Вести журнал").changed() {
                 *pending = Some((ops::log_enable(v), "Журнал".into()));
             }
             ui.horizontal(|ui| {
@@ -2662,7 +2667,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     let mut e = en;
-                    if ui.checkbox(&mut e, "Включена").changed() {
+                    if switch_row(ui, &mut e, "Включена").changed() {
                         if r <= 1 && !e {
                             self.danger(
                                 "Выключить учётную запись",
@@ -2837,7 +2842,6 @@ impl App {
             let url = self.tables.cell("MgtServer", 0, "URL");
             let en = self.tables.cell("MgtServer", 0, "PeriodicInformEnable") == "1";
             info_row(ui, "ACS URL", if url.is_empty() { "—" } else { &url });
-            info_row(ui, "Периодическое информирование", if en { "включено" } else { "выключено" });
             ui.horizontal(|ui| {
                 ui.label("Интервал (сек):");
                 theme::field(ui, &mut self.tr069_interval, 100.0);
@@ -2854,7 +2858,7 @@ impl App {
             });
             ui.add_space(6.0);
             let mut v = en;
-            if ui.checkbox(&mut v, "Периодическое информирование").changed() {
+            if switch_row(ui, &mut v, "Периодическое информирование").changed() {
                 if !v {
                     self.danger(
                         "Выключить TR-069",
@@ -3418,7 +3422,7 @@ impl App {
             });
             ui.add_space(4.0);
             let mut anti = cur_anti;
-            if ui.checkbox(&mut anti, "Защита от взлома (AntiAttack)").changed() {
+            if switch_row(ui, &mut anti, "Защита от взлома (AntiAttack)").changed() {
                 *action = Some(Job::WebFirewall { level: cur_level.clone(), anti_attack: anti });
             }
             ui.add_space(4.0);
@@ -3546,7 +3550,7 @@ impl App {
         panel(ui, "UPnP", |ui| {
             ui.horizontal(|ui| {
                 let mut v = upnp;
-                if ui.checkbox(&mut v, "Включить UPnP").changed() {
+                if switch_row(ui, &mut v, "Включить UPnP").changed() {
                     if v {
                         *action = Some(Job::WebUpnp { enable: true });
                     } else {
@@ -3566,7 +3570,7 @@ impl App {
         let samba = d.samba.iter().find(|(k, _)| k == "EnableSmb").map(|(_, v)| v == "1").unwrap_or(false);
         panel(ui, "Samba (файловый сервер)", |ui| {
             let mut v = samba;
-            if ui.checkbox(&mut v, "Включить Samba").changed() {
+            if switch_row(ui, &mut v, "Включить Samba").changed() {
                 *action = Some(Job::WebSambaEnable { enable: v });
             }
             let name = d.samba.iter().find(|(k, _)| k == "NetbiosName").map(|(_, v)| v.clone()).unwrap_or_default();
@@ -3601,11 +3605,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!("{} ({})", u.user, kind)).strong());
                     ui.label(RichText::new(format!("уровень: {lvl}")).color(theme::TEXT_DIM));
-                    ui.label(RichText::new(if u.enable { "включена" } else { "выключена" }).color(if u.enable { theme::OK } else { theme::DANGER }));
                 });
                 ui.horizontal(|ui| {
                     let mut en = u.enable;
-                    if ui.checkbox(&mut en, "Включена").changed() {
+                    if switch_row(ui, &mut en, "Включена").changed() {
                         if u.index == 0 && !en {
                             self.danger(
                                 "Выключить учётную запись",
@@ -3745,7 +3748,7 @@ impl App {
                 theme::field(ui, &mut self.port_form.name, 260.0);
                 ui.end_row();
                 ui.label("Включено");
-                ui.checkbox(&mut self.port_form.enable, "да");
+                switch_row(ui, &mut self.port_form.enable, "да").changed();
                 ui.end_row();
                 ui.label("Протокол");
                 ui.horizontal(|ui| {
@@ -4625,14 +4628,28 @@ fn panel(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn toggle(ui: &mut egui::Ui, label: &str, value: bool, hint: &str) -> bool {
     let mut v = value;
-    let resp = ui.add(egui::Checkbox::new(
-        &mut v,
-        RichText::new(label).size(13.5).color(theme::TEXT),
-    ));
+    let resp = theme::switch(ui, &mut v);
+    let text = ui.add(egui::Label::new(RichText::new(label).size(13.5).color(theme::TEXT)).sense(egui::Sense::click()));
+    if text.clicked() {
+        v = !v;
+    }
+    let resp = resp.union(text);
     if !hint.is_empty() {
         resp.on_hover_text(hint);
     }
     v
+}
+
+
+fn switch_row(ui: &mut egui::Ui, value: &mut bool, label: &str) -> egui::Response {
+    let resp = theme::switch(ui, value);
+    let mut text = ui.add(egui::Label::new(RichText::new(label).size(13.5).color(theme::TEXT)).sense(egui::Sense::click()));
+    if text.clicked() {
+        *value = !*value;
+        text.mark_changed();
+        return resp.union(text);
+    }
+    resp.union(text)
 }
 
 fn setup_note(ui: &mut egui::Ui, text: &str) {
@@ -4661,9 +4678,23 @@ fn info_row(ui: &mut egui::Ui, name: &str, value: &str) {
 }
 
 fn card(ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, accent: Color32, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 104.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 14.0, theme::CARD);
-    ui.painter().rect_stroke(rect, 14.0, egui::Stroke::new(1.0, theme::BORDER));
+    card_draw(ui, icon, title, value, sub, accent, width, false);
+}
+
+/// Плитка, на которую можно нажать. Возвращает true при клике.
+fn card_click(ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, accent: Color32, width: f32) -> bool {
+    card_draw(ui, icon, title, value, sub, accent, width, true)
+}
+
+fn card_draw(ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, accent: Color32, width: f32, clickable: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(width, 104.0),
+        if clickable { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let hovered = clickable && resp.hovered();
+    ui.painter().rect_filled(rect, 14.0, if hovered { theme::CARD_HI } else { theme::CARD });
+    ui.painter().rect_stroke(rect, 14.0, egui::Stroke::new(1.0, if hovered { theme::BORDER_HI } else { theme::BORDER }));
     let bar = egui::Rect::from_min_size(
         egui::pos2(rect.min.x + 1.0, rect.min.y + 14.0),
         egui::vec2(3.5, rect.height() - 28.0),
@@ -4703,6 +4734,7 @@ fn card(ui: &mut egui::Ui, icon: &str, title: &str, value: &str, sub: &str, acce
         egui::FontId::proportional(11.0),
         theme::TEXT_MUTED,
     );
+    clickable && resp.clicked()
 }
 
 fn cur_psk_len(s: &str) -> usize {
@@ -4883,6 +4915,83 @@ impl eframe::App for App {
         } else if do_cancel {
             self.confirm = None;
             self.toast("Отменено", true);
+        }
+
+        // Окно со списком Wi-Fi клиентов.
+        let mut wifi_list_close = false;
+        if let Some(which) = self.wifi_list {
+            let (title, clients, band) = if which == 0 {
+                ("Клиенты Wi-Fi 2.4 ГГц", &self.sys.wifi_clients_24, "2.4 ГГц")
+            } else {
+                ("Клиенты Wi-Fi 5 ГГц", &self.sys.wifi_clients_5, "5 ГГц")
+            };
+            egui::Window::new(title)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(560.0);
+                    ui.add_space(4.0);
+                    if clients.is_empty() {
+                        ui.label(RichText::new(format!("Подключённых клиентов в сети {band} сейчас нет")).color(theme::TEXT_DIM));
+                    } else {
+                        egui::Grid::new("wifi_clients_popup").num_columns(4).spacing([14.0, 5.0]).striped(true).show(ui, |ui| {
+                            for h in ["MAC-адрес", "Канал", "Скорость", "Сигнал"] {
+                                ui.label(RichText::new(h).strong());
+                            }
+                            ui.end_row();
+                            for c in clients.iter() {
+                                ui.label(RichText::new(&c.mac).monospace());
+                                ui.label(&c.chan);
+                                ui.label(format!("{} / {}", c.txrate, c.rxrate));
+                                ui.label(format!("{} дБм", c.rssi));
+                                ui.end_row();
+                            }
+                        });
+                        ui.add_space(6.0);
+                        let name_of = |mac: &str| -> String {
+                            let mac_up = mac.trim().to_uppercase();
+                            let by_mac = self.sys.hosts.iter().find(|h| h.mac.trim().to_uppercase() == mac_up);
+                            if let Some(h) = by_mac {
+                                if let Some(n) = self.bind_names.get(&h.mac.trim().to_uppercase()) {
+                                    if !n.trim().is_empty() {
+                                        return n.clone();
+                                    }
+                                }
+                                if !h.name.trim().is_empty() {
+                                    return h.name.clone();
+                                }
+                            }
+                            String::new()
+                        };
+                        let mut any_name = false;
+                        for c in clients.iter() {
+                            if !name_of(&c.mac).is_empty() {
+                                any_name = true;
+                                break;
+                            }
+                        }
+                        if any_name {
+                            ui.label(RichText::new("Названия устройств").size(12.5).color(theme::TEXT_DIM));
+                            ui.add_space(2.0);
+                            for c in clients.iter() {
+                                let n = name_of(&c.mac);
+                                if !n.is_empty() {
+                                    ui.label(RichText::new(format!("{} — {}", c.mac, n)).size(12.5).color(theme::TEXT));
+                                }
+                            }
+                        }
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if theme::soft_button(ui, "Закрыть").clicked() {
+                            wifi_list_close = true;
+                        }
+                    });
+                });
+        }
+        if wifi_list_close {
+            self.wifi_list = None;
         }
 
         // Окно «Определение устройства».

@@ -163,6 +163,12 @@ impl TelnetConn {
     }
 
     /// Выполнить команду и ждать именно приглашение оболочки, без раннего выхода по паузе.
+    /// Выполнить команду, которая долго думает перед выводом (например, скан Wi-Fi):
+    /// ждать приглашение оболочки, не бросая по паузе.
+    pub fn cmd_wait(&mut self, command: &str, timeout: Duration) -> Result<String, String> {
+        self.cmd_prompt(command, timeout)
+    }
+
     fn cmd_prompt(&mut self, command: &str, timeout: Duration) -> Result<String, String> {
         self.buf.clear();
         self.send_line(command);

@@ -221,6 +221,63 @@ pub fn guess(mac: &str, hostname: &str, ip: &str, port: &str) -> DeviceGuess {
     g
 }
 
+/// Короткая подсказка для найденной Wi-Fi сети: что это может быть за устройство.
+/// Смотрит название сети и MAC-адрес (производителя по первым байтам).
+/// Это только предположение, а не точные данные.
+pub fn scan_hint(mac: &str, ssid: &str) -> String {
+    let s = ssid.trim().to_lowercase();
+    let by_ssid: Option<&'static str> = if s.is_empty() {
+        None
+    } else if s.contains("direct-") {
+        Some("Принтер, ТВ или телефон (Wi-Fi Direct)")
+    } else if s.contains("iphone") || s.contains("ipad") || s.contains("ipod") {
+        Some("Раздача с телефона Apple (iPhone/iPad)")
+    } else if s.contains("androidap") || s.contains("android") {
+        Some("Раздача с телефона Android")
+    } else if s.contains("redmi") || s.contains("poco") || s.contains("xiaomi") {
+        Some("Телефон Xiaomi или роутер Xiaomi")
+    } else if s.contains("galaxy") || s.contains("samsung") {
+        Some("Телефон Samsung или роутер")
+    } else if s.contains("printer") || s.contains("epson") || s.contains("canon") || s.contains("brother") || s.contains("hp-") {
+        Some("Принтер")
+    } else if s.contains("tv") || s.contains("bravia") || s.contains("webos") {
+        Some("Телевизор")
+    } else if s.contains("mgts") || s.contains("mts_") || s.contains("rt-") || s.contains("keenetic") || s.contains("beeline") || s.contains("rostelecom") {
+        Some("Роутер или точка доступа")
+    } else if s.contains("esp") {
+        Some("Умное устройство (модуль ESP)")
+    } else if s.contains("tuya") || s.contains("sonoff") {
+        Some("Умное устройство (розетка, лампа)")
+    } else {
+        None
+    };
+
+    let random_mac = is_random_mac(mac);
+    let by_mac: Option<String> = if random_mac {
+        Some("Телефон/ноутбук или раздача (MAC случайный)".into())
+    } else {
+        match vendor(mac) {
+            None => None,
+            Some(v) if v.to_lowercase().contains("ieee registration authority") => None,
+            Some(v) => match vendor_guess(v) {
+                Some((_, name)) => Some(name.to_string()),
+                None => Some(format!("Устройство {}", short_vendor(v))),
+            },
+        }
+    };
+
+    let mut out = match (by_ssid, by_mac) {
+        (Some(a), Some(b)) if !s.is_empty() => format!("{a}; {b}"),
+        (Some(a), _) => a.to_string(),
+        (None, Some(b)) => b,
+        (None, None) => "Не определить по MAC".to_string(),
+    };
+    if s.is_empty() {
+        out.push_str(", имя скрыто");
+    }
+    out
+}
+
 fn short_vendor(v: &str) -> String {
     let first = v.split(',').next().unwrap_or(v).trim();
     let first = first.split('(').next().unwrap_or(first).trim();

@@ -63,7 +63,7 @@
 SHA-256:
 
 ```
-6fddfcb01e0c3cbd2a82a359a492922433dbe829489cc93cb0557a0eaef57d8f
+ff0b86c8999dafa5a8e04ed55c620956faa8b4a51e338b653ac26ad536453643
 ```
 
 Проверить в PowerShell:

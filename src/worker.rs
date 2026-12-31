@@ -188,11 +188,16 @@ impl Worker {
                     let cmd = format!("traceroute -m 15 -w 1 {}", target);
                     c.cmd(&cmd).map(Answer::Text)
                 }
-                Job::WifiScan => c.cmd("iwlist wlan0 scan").map(|t| {
+                Job::WifiScan => c.cmd_wait("iwlist wlan0 scan", std::time::Duration::from_secs(25)).map(|t| {
                     if t.trim().is_empty() {
                         Answer::Text("Список сетей пуст: роутер не вернул данные сканирования.".into())
                     } else {
-                        Answer::Text(t)
+                        let nets = crate::sysinfo::parse_iwlist(&t);
+                        if nets.is_empty() {
+                            Answer::Text(t)
+                        } else {
+                            Answer::Text(crate::sysinfo::format_scan_nets(&nets))
+                        }
                     }
                 }),
                 Job::Reboot => {
@@ -470,18 +475,42 @@ fn run_web_job(
         Job::WebWifiScan => {
             cl.login()?;
             let nets = crate::webtables::wifi_scan_web(&mut cl)?;
-            let mut text = String::new();
-            for n in nets {
-                text.push_str(&format!(
-                    "{}  {}  канал {}  сигнал {} дБм{}\n",
-                    n.essid,
-                    n.mac,
-                    n.channel,
-                    n.signal,
-                    if n.auth.is_empty() { String::new() } else { format!("  {}", n.auth) }
-                ));
-            }
-            Ok(Answer::Text(text.trim_end().to_string()))
+            let list: Vec<crate::sysinfo::ScanNet> = nets
+                .iter()
+                .map(|n| {
+                    let sig = n
+                        .signal
+                        .split(|c: char| !c.is_ascii_digit() && c != '-')
+                        .find(|t| !t.is_empty())
+                        .and_then(|t| t.parse::<i32>().ok())
+                        .unwrap_or(0);
+                    let up = n.auth.to_uppercase();
+                    let auth = if n.auth.trim().is_empty() {
+                        "защищена".to_string()
+                    } else if up.contains("WPA2") && up.contains("WPA ") {
+                        "WPA/WPA2".into()
+                    } else if up.contains("WPA2") {
+                        "WPA2".into()
+                    } else if up.contains("WPA") {
+                        "WPA".into()
+                    } else {
+                        n.auth.clone()
+                    };
+                    let ssid = if n.essid.trim().is_empty() {
+                        "(без имени)".to_string()
+                    } else {
+                        n.essid.clone()
+                    };
+                    crate::sysinfo::ScanNet {
+                        ssid,
+                        mac: n.mac.clone(),
+                        chan: n.channel.clone(),
+                        signal: sig,
+                        security: auth,
+                    }
+                })
+                .collect();
+            Ok(Answer::Text(crate::sysinfo::format_scan_nets(&list)))
         }
         Job::WebUserEnable { index, enable } => {
             cl.login()?;
