@@ -142,17 +142,20 @@ pub fn apply_writes(
     old: &[Option<String>],
     save_flag: bool,
 ) -> Result<(), String> {
-    let mut applied: Vec<(usize, String)> = Vec::new();
+    let mut applied: Vec<(usize, Option<String>)> = Vec::new();
     let mut fail: Option<String> = None;
     for (i, w) in writes.iter().enumerate() {
+        let prev = old.get(i).and_then(|o| o.as_ref()).cloned();
+        // Поле не менялось — писать не нужно. При откате его трогать тоже не нужно.
+        if prev.as_deref() == Some(w.value.as_str()) {
+            continue;
+        }
         if let Err(e) = set_cell(conn, &w.table, w.row, &w.field, &w.value) {
             fail = Some(format!("Ошибка записи {}.{}[{}]: {e}", w.table, w.field, w.row));
             break;
         }
-        match old.get(i).and_then(|o| o.as_ref()) {
-            Some(o) if o != "******" => applied.push((i, o.clone())),
-            _ => applied.push((i, String::new())),
-        }
+        // Скрытое значение (******) вернуть нельзя: поле не откатывается и не считается ошибкой.
+        applied.push((i, prev.filter(|o| o != "******" && !o.is_empty())));
     }
     if fail.is_none() && save_flag {
         if let Err(e) = save(conn) {
@@ -165,10 +168,9 @@ pub fn apply_writes(
     let mut rb_errs: Vec<String> = Vec::new();
     for (i, o) in applied.iter().rev() {
         let w = &writes[*i];
-        if o.is_empty() {
-            rb_errs.push(format!("нет прежнего значения {}.{}[{}]", w.table, w.field, w.row));
+        let Some(o) = o else {
             continue;
-        }
+        };
         if let Err(e) = set_cell(conn, &w.table, w.row, &w.field, o) {
             rb_errs.push(format!("{}.{}[{}]: {e}", w.table, w.field, w.row));
         }

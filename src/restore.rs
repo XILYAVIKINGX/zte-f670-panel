@@ -629,7 +629,11 @@ pub fn restore(conn: &mut TelnetConn, path: &Path) -> Result<String, String> {
             ));
         }
         if let Some(old) = &pw.old {
-            applied_existing.push((pw.cmd.clone(), old.clone()));
+            // Поле с тем же значением не менялось; скрытое (******) вернуть нельзя.
+            // Такие поля при откате не трогаем и ошибкой не считаем.
+            if old != &pw.cmd.value && old != "******" && !old.is_empty() {
+                applied_existing.push((pw.cmd.clone(), old.clone()));
+            }
         }
     }
 
