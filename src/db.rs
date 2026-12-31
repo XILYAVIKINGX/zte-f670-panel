@@ -101,10 +101,25 @@ pub fn get_cell(conn: &mut TelnetConn, table: &str, row: usize, field: &str) -> 
     Ok(val)
 }
 
+/// Проверка ошибки в ответе роутера. Строки таблиц (начинаются с «<»)
+/// не считаются: в них бывают имена полей вроде LastError.
+pub fn has_router_error(out: &str) -> bool {
+    out.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.starts_with('<'))
+        .any(|l| {
+            l.contains("Error")
+                || l.contains("error")
+                || l.contains("failed")
+                || l.contains("Access Denied")
+                || l.contains("not find")
+        })
+}
+
 pub fn set_cell(conn: &mut TelnetConn, table: &str, row: usize, field: &str, value: &str) -> Result<(), String> {
     let q = quote_value(value)?;
     let out = conn.cmd(&format!("sendcmd 01 DB set {} {} {} {}", table, row, field, q))?;
-    if out.contains("Error") || out.contains("error") || out.contains("failed") {
+    if has_router_error(&out) {
         return Err(format!("Ошибка установки {}.{} = {}: {}", table, field, value, short(&out)));
     }
     Ok(())
@@ -169,7 +184,7 @@ pub fn apply_writes(
 /// Добавить строку в таблицу. Возвращает новое число строк.
 pub fn add_row(conn: &mut TelnetConn, table: &str) -> Result<usize, String> {
     let out = conn.cmd(&format!("sendcmd 01 DB addr {}", table))?;
-    if out.contains("Error") || out.contains("error") || out.contains("failed") {
+    if has_router_error(&out) {
         return Err(format!("Ошибка добавления строки в {table}: {}", short(&out)));
     }
     let t = parse_table(&out).ok_or_else(|| format!("Не удалось разобрать ответ addr {table}: {}", short(&out)))?;
@@ -179,7 +194,7 @@ pub fn add_row(conn: &mut TelnetConn, table: &str) -> Result<usize, String> {
 /// Удалить строку таблицы.
 pub fn del_row(conn: &mut TelnetConn, table: &str, row: usize) -> Result<(), String> {
     let out = conn.cmd(&format!("sendcmd 01 DB delr {} {}", table, row))?;
-    if out.contains("Error") || out.contains("error") || out.contains("failed") {
+    if has_router_error(&out) {
         return Err(format!("Ошибка удаления строки {table}[{row}]: {}", short(&out)));
     }
     Ok(())

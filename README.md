@@ -54,27 +54,27 @@
 
 ## Скачать
 
-Готовая сборка: [Releases — v0.1.1](https://github.com/XILYAVIKINGX/zte-f670-panel/releases/tag/v0.1.1)
+Готовая сборка: [Releases — v0.1.2](https://github.com/XILYAVIKINGX/zte-f670-panel/releases/tag/v0.1.2)
 
-Файл: `ZTE-F670-Panel-0.1.1-win64.exe`
+Файл: `ZTE-F670-Panel-0.1.2-win64.exe`
 
 Список изменений: [CHANGELOG.md](CHANGELOG.md)
 
 SHA-256:
 
 ```
-1e7d51ad670acd42edbe62816346870fdd3ecdb1142dd5d38044994626c2b73d
+ea42ce5270581a0e49ec5396408f870cfc5bed6a1f1c218d154b477565a0bde6
 ```
 
 Проверить в PowerShell:
 
 ```
-Get-FileHash -Algorithm SHA256 .\ZTE-F670-Panel-0.1.1-win64.exe
+Get-FileHash -Algorithm SHA256 .\ZTE-F670-Panel-0.1.2-win64.exe
 ```
 
 ## Запуск
 
-Запустите `ZTE-F670-Panel-0.1.1-win64.exe`. При первом запуске программа попробует сама найти роутер
+Запустите `ZTE-F670-Panel-0.1.2-win64.exe`. При первом запуске программа попробует сама найти роутер
 и получить пароль telnet. Если не получится, впишите адрес, логин и пароль вручную.
 
 ## Сборка
