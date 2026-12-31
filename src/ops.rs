@@ -46,6 +46,10 @@ pub fn radio_channel_auto(idx: usize) -> Vec<WriteCmd> {
     vec![w("WLANBase", idx, "AutoChannelEnabled", "1")]
 }
 
+pub fn radio_channel_fixed(idx: usize) -> Vec<WriteCmd> {
+    vec![w("WLANBase", idx, "AutoChannelEnabled", "0")]
+}
+
 pub fn radio_bandwidth(idx: usize, bw: u32) -> Vec<WriteCmd> {
     // BandWidth: 0 = 20 МГц, 1 = 40 МГц (для 2.4 ГГц); для 5 ГГц значения задаёт драйвер.
     vec![w("WLANBase", idx, "BandWidth", &bw.to_string())]
@@ -148,7 +152,6 @@ pub fn ddns_set(domain: &str, user: &str, pass: &str, service: &str) -> Vec<Writ
         w("DDNSClient", 0, "Username", user),
         w("DDNSClient", 0, "Password", pass),
         w("DDNSClient", 0, "Service", service),
-        w("DDNSClient", 0, "Enable", "1"),
     ]
 }
 

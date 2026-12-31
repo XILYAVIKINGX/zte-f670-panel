@@ -181,14 +181,20 @@ impl Worker {
                 }
                 Job::Raw(cmd) => c.cmd(&cmd).map(Answer::Text),
                 Job::Ping { target, count } => {
-                    let cmd = format!("ping -c {} -W 2 {}", count, target);
+                    let cmd = format!("ping -c {} {}", count, target);
                     c.cmd(&cmd).map(Answer::Text)
                 }
                 Job::Trace { target } => {
                     let cmd = format!("traceroute -m 15 -w 1 {}", target);
                     c.cmd(&cmd).map(Answer::Text)
                 }
-                Job::WifiScan => c.cmd("iwlist wlan0 scan").map(Answer::Text),
+                Job::WifiScan => c.cmd("iwlist wlan0 scan").map(|t| {
+                    if t.trim().is_empty() {
+                        Answer::Text("Список сетей пуст: роутер не вернул данные сканирования.".into())
+                    } else {
+                        Answer::Text(t)
+                    }
+                }),
                 Job::Reboot => {
                     let out = c.cmd("reboot").unwrap_or_default();
                     Ok(Answer::Ok(format!("Команда перезагрузки отправлена. {}", out).trim().to_string()))

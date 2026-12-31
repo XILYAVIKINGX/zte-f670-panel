@@ -201,6 +201,7 @@ pub struct App {
 
     web_data: Option<crate::webtables::WebData>,
     web_auto_load: bool,
+    web_reload_note: Option<String>,
     port_form: crate::webtables::PortRule,
     port_edit: Option<usize>,
     bind_form_ip: String,
@@ -301,6 +302,7 @@ impl App {
             web_status: "Веб-режим не проверялся".into(),
             web_data: None,
             web_auto_load: false,
+            web_reload_note: None,
             port_form: Default::default(),
             port_edit: None,
             bind_form_ip: String::new(),
@@ -364,6 +366,8 @@ impl App {
             }
             w.send(Job::Apply { writes, save, label: label.to_string() });
             self.status = format!("{label}…");
+        } else {
+            self.toast("Сначала подключись к роутеру", false);
         }
     }
 
@@ -465,8 +469,14 @@ impl App {
                     }
                     if self.web_mode {
                         self.web_status = msg.clone();
-                        self.web_log = msg;
-                        self.refresh_later();
+                        self.web_log = msg.clone();
+                        self.web_reload_note = Some(msg);
+                        self.web_auto_load = true;
+                        if let Some(w) = self.worker.as_mut() {
+                            if !w.busy {
+                                w.send(Job::WebLoad);
+                            }
+                        }
                     }
                 }
                 Ok(Answer::SetupHost(r)) => match r {
@@ -557,14 +567,19 @@ impl App {
                 }
                 Ok(Answer::Text(t)) => {
                     if self.page == Page::Backup || self.page == Page::Web {
-                        self.web_log = t;
+                        self.web_log = t.clone();
                         self.web_status = "Готово".into();
+                        self.status = "Готово".into();
+                        let first = t.lines().next().unwrap_or("Готово").trim();
+                        self.toast(first, true);
                     } else if self.web_mode {
                         self.diag_output = t;
                         self.web_status = "Готово".into();
+                        self.status = "Готово".into();
                     } else {
                         self.connected = true;
                         self.diag_output = t;
+                        self.status = "Готово".into();
                     }
                 }
                 Ok(Answer::WebBackupSaved(msg)) => {
@@ -573,6 +588,8 @@ impl App {
                     }
                     self.web_log.push_str(&msg);
                     self.web_status = "Готово".into();
+                    self.status = "Готово".into();
+                    self.toast("Резервная копия сохранена", true);
                 }
                 Ok(Answer::WebBackupErr(e)) => {
                     let line = format!("Ошибка сохранения копии: {e}");
@@ -604,6 +621,7 @@ impl App {
                 }
                 Ok(Answer::WebRestoreResult { ok, text }) => {
                     self.web_mode = true;
+                    self.web_reload_note = None;
                     self.web_log = text;
                     self.web_status = if ok {
                         "Настройки восстановлены из копии".into()
@@ -619,10 +637,14 @@ impl App {
                     let d = *data;
                     self.fill_passport(&d.pon_sn, &d.serial, &d.mac);
                     self.web_data = Some(d);
-                    self.web_status = msg.clone();
-                    self.web_log = msg.clone();
+                    let note = self.web_reload_note.take();
+                    let text = note.clone().unwrap_or_else(|| msg.clone());
+                    self.web_status = text.clone();
+                    self.web_log = text;
                     self.status = "Готово".into();
-                    self.toast(&msg, true);
+                    if note.is_none() {
+                        self.toast(&msg, true);
+                    }
                     if msg.starts_with("Правило") && (msg.contains("сохранено") || msg.contains("добавлено") || msg.contains("удалено")) {
                         self.port_form = Default::default();
                         self.port_edit = None;
@@ -668,6 +690,7 @@ impl App {
                     }
                 }
                 Err(e) => {
+                    self.web_reload_note = None;
                     self.toast(&e, false);
                     self.status = format!("Ошибка: {e}");
                     if self.page == Page::Backup || self.page == Page::Web || self.web_mode {
@@ -756,7 +779,12 @@ impl App {
     }
 
     fn lan_dirty(&self) -> bool {
+        let lease: u64 = self.tables.cell("DHCPSHostCfg", 0, "LeaseTime").parse().unwrap_or(86400);
         self.lan_min != self.tables.cell("DHCPSHostCfg", 0, "MinAddress")
+            || self.lan_max != self.tables.cell("DHCPSHostCfg", 0, "MaxAddress")
+            || self.lan_lease_h != format!("{}", lease / 3600)
+            || self.lan_domain != self.tables.cell("DHCPSHostCfg", 0, "DomainName")
+            || self.lan_dns1 != self.tables.cell("DHCPSHostCfg", 0, "DNSServers1")
     }
 
     /// Название устройства по IP: из привязок, DHCP-клиентов и ARP.
@@ -984,9 +1012,15 @@ impl App {
                                 if let Some(w) = self.worker.as_mut() {
                                     if !w.busy {
                                         w.send(Job::WebLoad);
+                                        self.web_status = "Обновляю данные…".into();
+                                    } else {
+                                        self.toast("Подожди: предыдущая операция ещё идёт", false);
                                     }
+                                } else {
+                                    self.toast("Сначала подключись к роутеру", false);
                                 }
-                                self.web_status = "Обновляю данные…".into();
+                            } else if self.worker.as_ref().map(|w| w.busy).unwrap_or(false) {
+                                self.toast("Подожди: предыдущая операция ещё идёт", false);
                             } else {
                                 self.refresh();
                             }
@@ -999,7 +1033,12 @@ impl App {
                                 if let Some(w) = self.worker.as_mut() {
                                     if !w.busy {
                                         w.send(Job::SaveSettings);
+                                        self.status = "Сохраняю настройки…".into();
+                                    } else {
+                                        self.toast("Подожди: предыдущая операция ещё идёт", false);
                                     }
+                                } else {
+                                    self.toast("Сначала подключись к роутеру", false);
                                 }
                             }
                             let auto_label = if self.auto_refresh { "Авто: вкл" } else { "Авто: выкл" };
@@ -1715,7 +1754,7 @@ impl App {
                 let auto = self.tables.cell("WLANBase", 1, "AutoChannelEnabled") == "1";
                 if toggle(ui, "Автовыбор канала", auto, "") != auto {
                     *pending = Some((
-                        if auto { ops::radio_channel_auto(1) } else { vec![] },
+                        if auto { ops::radio_channel_fixed(1) } else { ops::radio_channel_auto(1) },
                         "Автовыбор канала 5 ГГц".into(),
                     ));
                 }
@@ -1780,7 +1819,9 @@ impl App {
                         }
                         ui.horizontal(|ui| {
                             ui.label("Пароль:");
-                            theme::field_pw(ui, &mut self.wifi_psk[i], 240.0);
+                            if theme::field_pw(ui, &mut self.wifi_psk[i], 240.0).changed() {
+                                self.wifi_dirty = true;
+                            }
                         });
                         let cur_psk = self.tables.cell("WLANPSK", i, "KeyPassphrase");
                         if self.wifi_psk[i] != cur_psk {
@@ -1792,6 +1833,7 @@ impl App {
                                 let btn = ui.add_enabled(len_ok, egui::Button::new("Применить пароль"));
                                 if btn.clicked() {
                                     let v = self.wifi_psk[i].clone();
+                                    self.wifi_dirty = false;
                                     *pending = Some((ops::wifi_psk(i, &v), format!("Пароль точки {}", i + 1)));
                                 }
                             });
@@ -1928,9 +1970,7 @@ impl App {
                 *pending = Some((ops::radio_channel(idx, chosen), format!("Канал {}", if idx == 0 { "2.4 ГГц" } else { "5 ГГц" })));
             }
             if auto {
-                if ui.small_button("авто").clicked() {
-                    // уже авто
-                }
+                ui.label(RichText::new("авто").size(12.0).color(theme::TEXT_MUTED));
             }
         });
     }
@@ -3010,6 +3050,7 @@ impl App {
                 }
                 _ => {
                     self.web_status = "Подожди: предыдущая операция ещё идёт".into();
+                    self.toast("Подожди: предыдущая операция ещё идёт", false);
                 }
             }
         }
@@ -4123,7 +4164,11 @@ impl App {
                     if !w.busy {
                         w.send(Job::Backup { dir: self.cfg_path.clone() });
                         self.status = "Скачиваю конфиг…".into();
+                    } else {
+                        self.toast("Подожди: предыдущая операция ещё идёт", false);
                     }
+                } else {
+                    self.toast("Сначала подключись к роутеру", false);
                 }
             }
             ui.label(
@@ -4220,8 +4265,6 @@ impl App {
 
         ui.add_space(10.0);
         panel(ui, "Опасные действия", |ui| {
-            ui.label(RichText::new("ОПАСНЫЕ ДЕЙСТВИЯ").size(14.0).strong().color(Color32::from_rgb(240, 90, 90)));
-            ui.add_space(4.0);
             let danger_btn = |ui: &mut egui::Ui, text: &str| -> bool {
                 ui.add(
                     egui::Button::new(RichText::new(text).size(14.5).strong().color(Color32::from_rgb(255, 232, 232)))
@@ -4292,7 +4335,11 @@ impl App {
                     if !w.busy {
                         w.send(Job::WebBackup { dir: self.cfg_path.clone() });
                         self.web_status = "Читаю настройки и сохраняю…".into();
+                    } else {
+                        self.toast("Подожди: предыдущая операция ещё идёт", false);
                     }
+                } else {
+                    self.toast("Сначала подключись к роутеру", false);
                 }
             }
             ui.label(
@@ -4428,7 +4475,11 @@ impl App {
                         if !w.busy {
                             w.send(Job::Ping { target: t, count: 4 });
                             self.status = "Ping…".into();
+                        } else {
+                            self.toast("Подожди: предыдущая операция ещё идёт", false);
                         }
+                    } else {
+                        self.toast("Сначала подключись к роутеру", false);
                     }
                 }
                 if theme::soft_button(ui, "Traceroute").clicked() {
@@ -4437,7 +4488,11 @@ impl App {
                         if !w.busy {
                             w.send(Job::Trace { target: t });
                             self.status = "Traceroute…".into();
+                        } else {
+                            self.toast("Подожди: предыдущая операция ещё идёт", false);
                         }
+                    } else {
+                        self.toast("Сначала подключись к роутеру", false);
                     }
                 }
             });
@@ -4450,7 +4505,11 @@ impl App {
                     if !w.busy {
                         w.send(Job::WifiScan);
                         self.status = "Сканирую Wi-Fi…".into();
+                    } else {
+                        self.toast("Подожди: предыдущая операция ещё идёт", false);
                     }
+                } else {
+                    self.toast("Сначала подключись к роутеру", false);
                 }
             }
             ui.add_space(4.0);
@@ -4468,7 +4527,11 @@ impl App {
                             if !w.busy {
                                 w.send(Job::Raw(c));
                                 self.status = "Выполняю…".into();
+                            } else {
+                                self.toast("Подожди: предыдущая операция ещё идёт", false);
                             }
+                        } else {
+                            self.toast("Сначала подключись к роутеру", false);
                         }
                     }
                 }
@@ -4722,7 +4785,7 @@ impl eframe::App for App {
         self.poll_worker();
 
         // Автообновление раз в N секунд.
-        if self.auto_refresh && self.connected {
+        if self.auto_refresh && self.connected && !self.web_mode {
             let t = now();
             if t - self.last_refresh > self.auto_refresh_sec {
                 self.last_refresh = t;
@@ -4810,6 +4873,7 @@ impl eframe::App for App {
                             w.send(job);
                         } else {
                             self.web_status = "Подожди: предыдущая операция ещё идёт".into();
+                            self.toast("Подожди: предыдущая операция ещё идёт", false);
                         }
                     }
                 } else if !c.writes.is_empty() {
@@ -4908,11 +4972,12 @@ impl eframe::App for App {
                             }),
                     )
                     .show(ctx, |ui| {
+                        ui.set_max_width(480.0);
                         ui.horizontal(|ui| {
                             let color = if t.ok { theme::OK } else { theme::DANGER };
                             theme::dot(ui, color, 10.0);
                             ui.add_space(2.0);
-                            ui.label(RichText::new(&t.text).color(theme::TEXT).size(13.5));
+                            ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT).size(13.5)).wrap());
                             ui.add_space(6.0);
                             if ui
                                 .add(egui::Button::new(RichText::new("×").size(15.0).color(theme::TEXT_DIM)).frame(false))
